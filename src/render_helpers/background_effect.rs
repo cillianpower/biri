@@ -40,6 +40,8 @@ pub struct Options {
     pub ignore_opacity: Option<f64>,
     pub noise: Option<f64>,
     pub saturation: Option<f64>,
+    pub brightness: Option<f64>,
+    pub contrast: Option<f64>,
 }
 
 impl Options {
@@ -48,6 +50,8 @@ impl Options {
             || self.blur
             || self.noise.is_some_and(|x| x > 0.)
             || self.saturation.is_some_and(|x| x != 1.)
+            || self.brightness.is_some_and(|x| x != 1.)
+            || self.contrast.is_some_and(|x| x != 1.)
     }
 }
 
@@ -131,6 +135,8 @@ impl BackgroundEffect {
             ignore_opacity: effect.ignore_opacity,
             noise: effect.noise,
             saturation: effect.saturation,
+            brightness: effect.brightness,
+            contrast: effect.contrast,
         };
 
         // If we have some background effect but xray wasn't explicitly set, default it to true
@@ -185,6 +191,13 @@ impl BackgroundEffect {
             1.
         };
         let saturation = self.options.saturation.unwrap_or(saturation) as f32;
+        let (brightness, contrast) = if blur {
+            (self.blur_config.brightness, self.blur_config.contrast)
+        } else {
+            (1., 1.)
+        };
+        let brightness = self.options.brightness.unwrap_or(brightness) as f32;
+        let contrast = self.options.contrast.unwrap_or(contrast) as f32;
 
         let alpha_mask = match (self.options.ignore_opacity, alpha_mask) {
             (Some(threshold), Some(mut m)) => {
@@ -207,6 +220,8 @@ impl BackgroundEffect {
                 blur,
                 noise,
                 saturation,
+                brightness,
+                contrast,
                 alpha_mask,
                 &mut |elem| push(elem.into()),
             );
@@ -214,7 +229,7 @@ impl BackgroundEffect {
             // Render non-xray effect.
             let elem = self
                 .nonxray
-                .render(ns, params, blur_options, noise, saturation, alpha_mask);
+                .render(ns, params, blur_options, noise, saturation, brightness, contrast, alpha_mask);
             push(elem.into());
         }
     }

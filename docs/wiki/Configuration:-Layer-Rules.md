@@ -273,6 +273,8 @@ Override the background effect options for this surface.
   This is a compositor-side workaround for clients that do not declare a blur region through the [ext-background-effect protocol](https://wayland.app/protocols/ext-background-effect-v1); it does not reduce the cost of the blur itself. The mask samples the layer's own buffer, so surfaces using subsurfaces or viewport cropping may not mask precisely.
 - `noise`: amount of pixel noise added to the background (helps with color banding from blur).
 - `saturation`: color saturation of the background (`0` is desaturated, `1` is normal, `2` is 200% saturation).
+- `brightness`: white point multiplier of the background (`1` is normal, below `1` darkens).
+- `contrast`: contrast of the background around mid grey (`1` is normal, below `1` flattens).
 
 See the [window effects page](./Window-Effects.md) for an overview of background effects.
 

@@ -79,6 +79,8 @@ pub struct XrayElement {
     blur: bool,
     noise: f32,
     saturation: f32,
+    brightness: f32,
+    contrast: f32,
     bg_color: Color32F,
     program: Option<GlesTexProgram>,
     alpha_mask: Option<XrayAlphaMask>,
@@ -109,6 +111,8 @@ impl Xray {
         blur: bool,
         noise: f32,
         saturation: f32,
+        brightness: f32,
+        contrast: f32,
         alpha_mask: Option<AlphaMask>,
         push: &mut dyn FnMut(XrayElement),
     ) {
@@ -238,6 +242,8 @@ impl Xray {
                     blur,
                     noise,
                     saturation,
+                    brightness,
+                    contrast,
                     bg_color: *bg_color,
                     program: program.clone(),
                     alpha_mask,
@@ -297,6 +303,8 @@ impl Xray {
                 blur,
                 noise,
                 saturation,
+                brightness,
+                contrast,
                 bg_color: self.backdrop_color,
                 program: program.clone(),
                 alpha_mask,
@@ -307,7 +315,7 @@ impl Xray {
 }
 
 impl XrayElement {
-    fn compute_uniforms(&self) -> [Uniform<'static>; 11] {
+    fn compute_uniforms(&self) -> [Uniform<'static>; 13] {
         let (surface_to_geo, alpha_mask_enabled, alpha_threshold) = match &self.alpha_mask {
             Some(mask) => (mask.surface_to_geo, 1i32, mask.threshold),
             None => (Mat3::IDENTITY, 0i32, 0.0),
@@ -320,6 +328,8 @@ impl XrayElement {
             mat3_uniform("input_to_geo", self.input_to_clip_geo),
             Uniform::new("noise", self.noise),
             Uniform::new("saturation", self.saturation),
+            Uniform::new("brightness", self.brightness),
+            Uniform::new("contrast", self.contrast),
             Uniform::new("bg_color", self.bg_color.components()),
             mat3_uniform("surface_to_geo", surface_to_geo),
             Uniform::new("alpha_mask_enabled", alpha_mask_enabled),
