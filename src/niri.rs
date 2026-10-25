@@ -181,7 +181,7 @@ use crate::render_helpers::surface::push_elements_from_surface_tree;
 use crate::render_helpers::texture::TextureBuffer;
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{
-    encompassing_geo, render_to_encompassing_texture, render_to_shm, render_to_texture,
+    encompassing_geo, popup_open, render_to_encompassing_texture, render_to_shm, render_to_texture,
     render_to_vec, shaders, CaptureBuffer, RenderCtx, RenderTarget,
 };
 #[cfg(feature = "xdp-gnome-screencast")]
@@ -380,6 +380,8 @@ pub struct Niri {
     pub wlr_data_control_state: WlrDataControlState,
     pub ext_data_control_state: ExtDataControlState,
     pub popups: PopupManager,
+    /// Popup surfaces whose open animation is ongoing.
+    pub opening_popups: Vec<WlSurface>,
     pub popup_grab: Option<PopupGrabState>,
     pub presentation_state: PresentationState,
     pub security_context_state: SecurityContextState,
@@ -3512,6 +3514,7 @@ impl Niri {
             wlr_data_control_state,
             ext_data_control_state,
             popups: PopupManager::default(),
+            opening_popups: Vec::new(),
             popup_grab: None,
             suppressed_keys: HashSet::new(),
             suppressed_buttons: HashSet::new(),
@@ -6753,6 +6756,9 @@ impl Niri {
 
         let mut res = RenderResult::Skipped;
         if monitors_active {
+            self.opening_popups.retain(popup_open::advance);
+            let popups_opening = !self.opening_popups.is_empty();
+
             // Decide whether a time/feedback-driven global shader needs continuous redraws.
             // Computed before the `&mut state` borrow below, since this reads `&self`.
             let global_shader_animate = {
@@ -6811,6 +6817,7 @@ impl Niri {
 
             let state = self.output_state.get_mut(output).unwrap();
             state.unfinished_animations_remain = self.layout.are_animations_ongoing(Some(output));
+            state.unfinished_animations_remain |= popups_opening;
             state.unfinished_animations_remain |=
                 self.config_error_notification.are_animations_ongoing();
             state.unfinished_animations_remain |= self.exit_confirm_dialog.are_animations_ongoing();

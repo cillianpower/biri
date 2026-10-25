@@ -66,6 +66,11 @@ animations {
     recent-windows-close {
         spring damping-ratio=1.0 stiffness=800 epsilon=0.001
     }
+
+    // Opt in to fading popups (menus, popovers) in as they open.
+    // popup-open {
+    //     spring damping-ratio=1.0 stiffness=1500 epsilon=0.0001
+    // }
 }
 ```
 
@@ -531,6 +536,24 @@ Use `focus-ring { off; }` to restore instant changes. The global `animations { o
 An interrupted fade continues from its current opacity. Selected rings on inactive monitors remain visible in their inactive style; their shadows fade to the inactive colour. Sticky windows, carousel panels, custom ring shaders, and light spill use the same fade. Existing ring colour alpha and fullscreen/maximize opacity still apply.
 
 The port is adapted from [Cillian Power's prototype](https://github.com/cillianpower/niri/tree/sync-focus-ring-anim), proposed in [discussion #47](https://github.com/barrulus/biri/discussions/47).
+
+#### `popup-open`
+
+<sup>Since: next release</sup>
+
+Fades popups (menus, popovers, tooltips) in as they open, moving them a few pixels away from
+what they are anchored to: a menu below its button drops into place, a submenu to the side
+slides out sideways. Only the drawing moves; input goes to the popup's final position from
+the start. Popups close instantly, and input method popups are never animated. This animation
+is off by default.
+
+```kdl
+animations {
+    popup-open {
+        spring damping-ratio=1.0 stiffness=1500 epsilon=0.0001
+    }
+}
+```
 
 ### Specifying `custom-shader` by Path
 
