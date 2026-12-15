@@ -799,6 +799,8 @@ impl<W: LayoutElement> Tile<W> {
             false
         };
         let radius = radius.expanded_by(self.focus_ring.width() as f32);
+        // max-opacity caps whatever the fade computes, so the fade runs from 0 to the cap.
+        let ring_max_opacity = (self.focus_ring.config().max_opacity / 100.).clamp(0., 1.) as f32;
         let ring_is_active = if self.focus_ring_transition.is_fading_out() {
             self.focus_ring_fade_out_active_color
         } else {
@@ -815,6 +817,7 @@ impl<W: LayoutElement> Tile<W> {
             self.focus_ring_transition
                 .target
                 .map_or(1., |_| self.focus_ring_transition.value()) as f32
+                * ring_max_opacity
                 * (1. - expanded_progress as f32),
         );
 

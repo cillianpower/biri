@@ -265,6 +265,8 @@ pub struct FocusRing {
     pub urgent_gradient: Option<Gradient>,
     pub rainbow_ripple: Option<RainbowRipple>,
     pub shader: Option<crate::decoration_shader::DecorationShader>,
+    /// The most opaque the ring or border gets, as a percentage (0-100); scales its alpha.
+    pub max_opacity: f64,
 }
 
 impl Default for FocusRing {
@@ -280,6 +282,7 @@ impl Default for FocusRing {
             urgent_gradient: None,
             rainbow_ripple: None,
             shader: None,
+            max_opacity: 100.,
         }
     }
 }
@@ -296,6 +299,8 @@ pub struct Border {
     pub urgent_gradient: Option<Gradient>,
     pub rainbow_ripple: Option<RainbowRipple>,
     pub shader: Option<crate::decoration_shader::DecorationShader>,
+    /// The most opaque the ring or border gets, as a percentage (0-100); scales its alpha.
+    pub max_opacity: f64,
 }
 
 impl Default for Border {
@@ -311,6 +316,7 @@ impl Default for Border {
             urgent_gradient: None,
             rainbow_ripple: None,
             shader: None,
+            max_opacity: 100.,
         }
     }
 }
@@ -328,6 +334,7 @@ impl From<Border> for FocusRing {
             urgent_gradient: value.urgent_gradient,
             rainbow_ripple: value.rainbow_ripple,
             shader: value.shader,
+            max_opacity: value.max_opacity,
         }
     }
 }
@@ -345,6 +352,7 @@ impl From<FocusRing> for Border {
             urgent_gradient: value.urgent_gradient,
             rainbow_ripple: value.rainbow_ripple,
             shader: value.shader,
+            max_opacity: value.max_opacity,
         }
     }
 }
@@ -356,7 +364,7 @@ impl MergeWith<BorderRule> for Border {
             self.off = false;
         }
 
-        merge!((self, part), width);
+        merge!((self, part), width, max_opacity);
         merge_clone_opt!((self, part), rainbow_ripple, shader);
 
         merge_color_gradient!(
@@ -693,6 +701,8 @@ pub struct BorderRule {
     pub on: bool,
     #[knuffel(child, unwrap(argument))]
     pub width: Option<FloatOrInt<0, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub max_opacity: Option<FloatOrInt<0, 100>>,
     #[knuffel(child)]
     pub active_color: Option<Color>,
     #[knuffel(child)]

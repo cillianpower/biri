@@ -377,6 +377,16 @@ You will see it if you have multiple monitors, though.
 
 There's also a *deprecated* syntax for setting colors with four numbers representing R, G, B and A: `active-color 127 200 255 255`.
 
+`max-opacity` (a percentage, 0–100, default 100) caps the focus ring's opacity: the ring's alpha, including any [`focus-ring` fade](./Configuration:-Animations.md#focus-ring-biri), is multiplied by `max-opacity / 100`, so a fade runs from 0 to the cap. It applies to color, gradient and shader rings alike, and to the light they spill. It can be set in window rules too. `border` accepts it, but borders are not capped.
+
+```kdl
+layout {
+    focus-ring {
+        max-opacity 40
+    }
+}
+```
+
 #### Custom focus-ring and border shaders
 
 Biri can load a separate GLSL file for each application's active focus ring or border. No rebuild is needed to add or edit shader effects once the compositor supports this feature.
@@ -642,7 +652,7 @@ These will also remove client-side shadows if the window draws any.
 
 <sup>Since: next release</sup> Set `draw-above-other-windows` to `true` to draw the shadows of tiled windows above all tiled windows, rather than each one under its own window.
 The active window is drawn on top of its neighbors, so normally only its shadow falls on them, and when focus moves, which shadow is on top changes from one frame to the next.
-With this setting, both shadows stay visible and fade between `color` and `inactive-color` along with the [`focus-ring` animation](./Configuration:-Animations.md#focus-ring).
+With this setting, both shadows stay visible and fade between `color` and `inactive-color` along with the [`focus-ring` animation](./Configuration:-Animations.md#focus-ring-biri).
 Combine it with a transparent `inactive-color` (for example `"#0000"`) so that only the focused window casts a shadow, otherwise inactive windows' shadows also fall on the active one.
 The shadow is still kept off its own window, popups and focus rings stay above shadows, and floating windows are not affected.
 It has no effect together with `draw-behind-window true`.

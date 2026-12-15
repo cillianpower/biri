@@ -2005,6 +2005,7 @@ mod tests {
                     urgent_gradient: None,
                     rainbow_ripple: None,
                     shader: None,
+                    max_opacity: 100.0,
                 },
                 border: Border {
                     off: false,
@@ -2032,6 +2033,7 @@ mod tests {
                     urgent_gradient: None,
                     rainbow_ripple: None,
                     shader: None,
+                    max_opacity: 100.0,
                 },
                 shadow: Shadow {
                     on: false,
@@ -2562,6 +2564,7 @@ mod tests {
                                 3.0,
                             ),
                         ),
+                        max_opacity: None,
                         active_color: None,
                         inactive_color: None,
                         urgent_color: None,
@@ -2579,6 +2582,7 @@ mod tests {
                                 8.5,
                             ),
                         ),
+                        max_opacity: None,
                         active_color: None,
                         inactive_color: None,
                         urgent_color: None,
@@ -3419,6 +3423,42 @@ mod tests {
         assert!(on.shaders_in_capture);
         let off = Config::parse_mem("").unwrap();
         assert!(!off.shaders_in_capture);
+    }
+
+    #[test]
+    fn focus_ring_max_opacity_parses() {
+        // Unset: rings and borders stay fully opaque.
+        let unset = Config::parse_mem("").unwrap();
+        assert_eq!(unset.layout.focus_ring.max_opacity, 100.);
+        assert_eq!(unset.layout.border.max_opacity, 100.);
+
+        let config = Config::parse_mem(
+            r#"
+            layout {
+                focus-ring { max-opacity 40; }
+                border { max-opacity 60.5; }
+            }
+            window-rule {
+                focus-ring { max-opacity 20; }
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.layout.focus_ring.max_opacity, 40.);
+        assert_eq!(config.layout.border.max_opacity, 60.5);
+        assert_eq!(
+            config.window_rules[0].focus_ring.max_opacity,
+            Some(FloatOrInt(20.))
+        );
+
+        // A window rule's value merges over the layout's like the other fields.
+        let mut ring = config.layout.focus_ring;
+        ring.merge_with(&config.window_rules[0].focus_ring);
+        assert_eq!(ring.max_opacity, 20.);
+
+        // It is a percentage.
+        assert!(Config::parse_mem("layout { focus-ring { max-opacity 101; } }").is_err());
+        assert!(Config::parse_mem("layout { focus-ring { max-opacity -1; } }").is_err());
     }
 
     #[test]

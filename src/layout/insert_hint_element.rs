@@ -25,6 +25,7 @@ impl InsertHintElement {
                 urgent_gradient: config.gradient,
                 rainbow_ripple: None,
                 shader: None,
+                max_opacity: 100.,
             }),
         }
     }
@@ -41,6 +42,7 @@ impl InsertHintElement {
             urgent_gradient: config.gradient,
             rainbow_ripple: None,
             shader: None,
+            max_opacity: 100.,
         });
     }
 
