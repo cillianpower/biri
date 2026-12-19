@@ -194,6 +194,62 @@ pub fn region_to_non_overlapping_rects(
     }
 }
 
+/// Groups rects into clusters of rects that touch or lie within `gap` of each other.
+///
+/// Clusters come in the order of their topmost (then leftmost) rect, and so do the rects inside
+/// each cluster.
+pub fn cluster_rects(
+    rects: &[Rectangle<i32, Logical>],
+    gap: i32,
+) -> Vec<Vec<Rectangle<i32, Logical>>> {
+    let _span = tracy_client::span!("cluster_rects");
+
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+
+    let mut order: Vec<usize> = (0..rects.len()).collect();
+    order.sort_unstable_by_key(|&i| (rects[i].loc.y, rects[i].loc.x));
+
+    let mut parent: Vec<usize> = (0..rects.len()).collect();
+    for (k, &i) in order.iter().enumerate() {
+        let a = rects[i];
+        let a_bottom = a.loc.y.saturating_add(a.size.h).saturating_add(gap);
+        let a_right = a.loc.x.saturating_add(a.size.w).saturating_add(gap);
+
+        // Rects are sorted by top edge, so once one starts below `a`, all the rest do too.
+        for &j in &order[k + 1..] {
+            let b = rects[j];
+            if b.loc.y > a_bottom {
+                break;
+            }
+            let b_right = b.loc.x.saturating_add(b.size.w).saturating_add(gap);
+            if b.loc.x <= a_right && a.loc.x <= b_right {
+                let (ra, rb) = (root(&mut parent, i), root(&mut parent, j));
+                if ra != rb {
+                    parent[rb] = ra;
+                }
+            }
+        }
+    }
+
+    let mut cluster_of_root = vec![None; rects.len()];
+    let mut clusters: Vec<Vec<Rectangle<i32, Logical>>> = Vec::new();
+    for &i in &order {
+        let r = root(&mut parent, i);
+        let idx = *cluster_of_root[r].get_or_insert_with(|| {
+            clusters.push(Vec::new());
+            clusters.len() - 1
+        });
+        clusters[idx].push(rects[i]);
+    }
+    clusters
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
@@ -203,7 +259,7 @@ mod tests {
     use smithay::utils::{Logical, Point, Rectangle, Size};
     use smithay::wayland::compositor::{RectangleKind, RegionAttributes};
 
-    use super::region_to_non_overlapping_rects;
+    use super::{cluster_rects, region_to_non_overlapping_rects};
 
     #[allow(clippy::type_complexity)]
     fn check(rects: &[(RectangleKind, (i32, i32, i32, i32))]) -> String {
@@ -337,6 +393,141 @@ mod tests {
                         output[i],
                         output[j],
                     );
+                }
+            }
+        }
+    }
+
+    /// A rect and whether it adds to the region or subtracts from it, as (x1, y1, x2, y2).
+    type RectOp = (RectangleKind, (i32, i32, i32, i32));
+
+    fn clusters_of(rects: &[RectOp], gap: i32) -> Vec<Vec<(i32, i32, i32, i32)>> {
+        let region = RegionAttributes {
+            rects: rects
+                .iter()
+                .map(|(kind, (x1, y1, x2, y2))| {
+                    (*kind, Rectangle::from_extremities((*x1, *y1), (*x2, *y2)))
+                })
+                .collect(),
+        };
+        let mut output = Vec::new();
+        region_to_non_overlapping_rects(&region, &mut output);
+        cluster_rects(&output, gap)
+            .into_iter()
+            .map(|cluster| {
+                cluster
+                    .into_iter()
+                    .map(|r| (r.loc.x, r.loc.y, r.loc.x + r.size.w, r.loc.y + r.size.h))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cluster_empty() {
+        assert!(cluster_rects(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn cluster_bar_with_corners() {
+        use RectangleKind::Add;
+
+        // A top bar with concave corner strips hanging under its ends (the y-band split cuts the
+        // bar into rows), and the screen's two bottom corners, far from everything.
+        let clusters = clusters_of(
+            &[
+                (Add, (0, 0, 100, 10)),
+                (Add, (0, 10, 3, 11)),
+                (Add, (0, 11, 1, 12)),
+                (Add, (97, 10, 100, 11)),
+                (Add, (99, 11, 100, 12)),
+                (Add, (0, 97, 3, 100)),
+                (Add, (97, 97, 100, 100)),
+            ],
+            0,
+        );
+
+        assert_eq!(clusters.len(), 3);
+        assert_eq!(
+            clusters[0],
+            [
+                (0, 0, 100, 10),
+                (0, 10, 3, 11),
+                (97, 10, 100, 11),
+                (0, 11, 1, 12),
+                (99, 11, 100, 12),
+            ]
+        );
+        assert_eq!(clusters[1], [(0, 97, 3, 100)]);
+        assert_eq!(clusters[2], [(97, 97, 100, 100)]);
+    }
+
+    #[test]
+    fn cluster_gap() {
+        use RectangleKind::Add;
+
+        let rects = [
+            (Add, (0, 0, 10, 10)),
+            (Add, (14, 0, 20, 10)),
+            (Add, (0, 13, 10, 20)),
+        ];
+
+        // Apart by 4 horizontally and 3 vertically.
+        assert_eq!(clusters_of(&rects, 0).len(), 3);
+        assert_eq!(clusters_of(&rects, 3).len(), 2);
+        assert_eq!(clusters_of(&rects, 4).len(), 1);
+    }
+
+    #[test]
+    fn cluster_diagonal_touch() {
+        use RectangleKind::Add;
+
+        // Corner to corner counts as touching; a ring stays one cluster.
+        assert_eq!(
+            clusters_of(&[(Add, (0, 0, 10, 10)), (Add, (10, 10, 20, 20))], 0).len(),
+            1
+        );
+        let ring = [
+            (Add, (0, 0, 100, 5)),
+            (Add, (0, 95, 100, 100)),
+            (Add, (0, 5, 5, 95)),
+            (Add, (95, 5, 100, 95)),
+        ];
+        assert_eq!(clusters_of(&ring, 0).len(), 1);
+    }
+
+    proptest! {
+        #[test]
+        fn cluster_rects_partitions(
+            rects in proptest::collection::vec(
+                (-50..50, -50..50, 1..30, 1..30), 0..20),
+            gap in 0..10,
+        ) {
+            let rects: Vec<Rectangle<i32, Logical>> = rects
+                .into_iter()
+                .map(|(x, y, w, h)| Rectangle::new(Point::new(x, y), Size::new(w, h)))
+                .collect();
+            let clusters = cluster_rects(&rects, gap);
+
+            // Every rect lands in exactly one cluster.
+            let total: usize = clusters.iter().map(Vec::len).sum();
+            prop_assert_eq!(total, rects.len());
+
+            // Rects in different clusters are farther apart than the gap.
+            let near = |a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical>| {
+                b.loc.x <= a.loc.x + a.size.w + gap
+                    && a.loc.x <= b.loc.x + b.size.w + gap
+                    && b.loc.y <= a.loc.y + a.size.h + gap
+                    && a.loc.y <= b.loc.y + b.size.h + gap
+            };
+            for (i, ci) in clusters.iter().enumerate() {
+                prop_assert!(!ci.is_empty());
+                for cj in &clusters[i + 1..] {
+                    for a in ci {
+                        for b in cj {
+                            prop_assert!(!near(*a, *b), "{:?} and {:?} are near", a, b);
+                        }
+                    }
                 }
             }
         }

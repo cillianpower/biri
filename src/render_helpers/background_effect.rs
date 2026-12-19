@@ -16,12 +16,16 @@ use crate::render_helpers::damage::ExtraDamage;
 use crate::render_helpers::framebuffer_effect::{FramebufferEffect, FramebufferEffectElement};
 use crate::render_helpers::xray::{XrayElement, XrayPos};
 use crate::render_helpers::RenderCtx;
-use crate::utils::region::TransformedRegion;
+use crate::utils::region::{cluster_rects, TransformedRegion};
 use crate::utils::surface_geo;
 
 #[derive(Debug)]
 pub struct BackgroundEffect {
-    nonxray: FramebufferEffect,
+    /// Non-xray effects: one per blur cluster when the surface sets a blur region, otherwise
+    /// just the first.
+    nonxray: Vec<FramebufferEffect>,
+    /// Clusters of the surface's blur region, for the non-xray effect.
+    clusters: Option<BlurClusters>,
     /// Damage when options change.
     damage: ExtraDamage,
     /// Corner radius for clipping.
@@ -92,7 +96,8 @@ niri_render_elements! {
 impl BackgroundEffect {
     pub fn new() -> Self {
         Self {
-            nonxray: FramebufferEffect::new(),
+            nonxray: vec![FramebufferEffect::new()],
+            clusters: None,
             damage: ExtraDamage::new(),
             corner_radius: CornerRadius::default(),
             blur_config: niri_config::Blur::default(),
@@ -103,7 +108,13 @@ impl BackgroundEffect {
     /// Damage the background effect, for example when a blur subregion changes.
     pub fn damage(&mut self) {
         self.damage.damage_all();
-        self.nonxray.damage();
+        self.damage_nonxray();
+    }
+
+    fn damage_nonxray(&mut self) {
+        for effect in &mut self.nonxray {
+            effect.damage();
+        }
     }
 
     pub fn update_config(&mut self, config: niri_config::Blur) {
@@ -113,7 +124,7 @@ impl BackgroundEffect {
 
         self.blur_config = config;
         self.damage.damage_all();
-        self.nonxray.damage();
+        self.damage_nonxray();
     }
 
     pub fn update_render_elements(
@@ -152,7 +163,7 @@ impl BackgroundEffect {
         self.options = options;
         self.corner_radius = corner_radius;
         self.damage.damage_all();
-        self.nonxray.damage();
+        self.damage_nonxray();
     }
 
     pub fn is_visible(&self) -> bool {
@@ -160,7 +171,7 @@ impl BackgroundEffect {
     }
 
     pub fn render(
-        &self,
+        &mut self,
         ctx: RenderCtx<GlesRenderer>,
         ns: Option<usize>,
         mut params: RenderParams,
@@ -226,13 +237,180 @@ impl BackgroundEffect {
                 &mut |elem| push(elem.into()),
             );
         } else {
-            // Render non-xray effect.
-            let elem = self
-                .nonxray
-                .render(ns, params, blur_options, noise, saturation, brightness, contrast, alpha_mask);
+            let effect = NonxrayEffect {
+                blur_options,
+                noise,
+                saturation,
+                brightness,
+                contrast,
+                alpha_mask,
+            };
+            self.render_nonxray(ns, params, effect, push);
+        }
+    }
+
+    /// Renders the non-xray effect, one element per cluster of the blur region.
+    ///
+    /// A non-xray element captures and blurs its whole geometry, and any damage under it damages
+    /// all of it. Clients often set one blur region over a large surface (a full-screen shell
+    /// layer with a bar on it), so a single element sized to the surface turned every update
+    /// anywhere on screen into a full-screen recapture and blur. Elements sized to the region's
+    /// clusters only react to damage near what they actually blur.
+    fn render_nonxray(
+        &mut self,
+        ns: Option<usize>,
+        params: RenderParams,
+        effect: NonxrayEffect,
+        push: &mut dyn FnMut(BackgroundEffectElement),
+    ) {
+        let NonxrayEffect {
+            blur_options,
+            noise,
+            saturation,
+            brightness,
+            contrast,
+            alpha_mask,
+        } = effect;
+
+        let geometries = params
+            .subregion
+            .as_ref()
+            .and_then(|subregion| self.cluster_geometries(subregion, &params));
+
+        let Some(geometries) = geometries else {
+            let elem = self.nonxray[0].render(
+                ns,
+                params,
+                blur_options,
+                noise,
+                saturation,
+                brightness,
+                contrast,
+                alpha_mask,
+            );
+            push(elem.into());
+            return;
+        };
+
+        let subregion = params
+            .subregion
+            .as_ref()
+            .expect("clusters come from the subregion");
+        let clusters = &self
+            .clusters
+            .as_ref()
+            .expect("clusters were just computed")
+            .clusters;
+        for ((effect, cluster), geometry) in self.nonxray.iter().zip(clusters).zip(geometries) {
+            let Some(geometry) = geometry else {
+                continue;
+            };
+            let cluster_params = RenderParams {
+                geometry,
+                subregion: Some(TransformedRegion {
+                    rects: cluster.clone(),
+                    scale: subregion.scale,
+                    offset: subregion.offset,
+                }),
+                clip: params.clip,
+                scale: params.scale,
+            };
+            let elem = effect.render(
+                ns,
+                cluster_params,
+                blur_options,
+                noise,
+                saturation,
+                brightness,
+                contrast,
+                alpha_mask.clone(),
+            );
             push(elem.into());
         }
     }
+
+    /// Updates the blur region's clusters and returns each one's element geometry, or `None` to
+    /// fall back to a single element over the whole geometry.
+    fn cluster_geometries(
+        &mut self,
+        subregion: &TransformedRegion,
+        params: &RenderParams,
+    ) -> Option<Vec<Option<Rectangle<f64, Logical>>>> {
+        let up_to_date = self.clusters.as_ref().is_some_and(|c| {
+            Arc::ptr_eq(&c.source, &subregion.rects) || c.source == subregion.rects
+        });
+        if !up_to_date {
+            let clusters = cluster_rects(&subregion.rects, BLUR_CLUSTER_GAP)
+                .into_iter()
+                .map(Arc::new)
+                .collect();
+            self.clusters = Some(BlurClusters {
+                source: subregion.rects.clone(),
+                clusters,
+            });
+        }
+        let clusters = &self.clusters.as_ref()?.clusters;
+
+        // Many separate pieces would mean many captures; one element over everything is cheaper.
+        if clusters.is_empty() || clusters.len() > MAX_BLUR_CLUSTERS {
+            return None;
+        }
+        while self.nonxray.len() < clusters.len() {
+            self.nonxray.push(FramebufferEffect::new());
+        }
+
+        let scale = params.scale;
+        let geometries = clusters
+            .iter()
+            .map(|rects| {
+                let bbox = rects
+                    .iter()
+                    .copied()
+                    .reduce(|a, b| a.merge(b))
+                    .expect("clusters are never empty");
+
+                // Transform like TransformedRegion::iter(), round outwards to physical pixels so the
+                // region is covered whole, then clip to the geometry.
+                //
+                // Not padded by the blur's reach: the blur clamps at the cluster's edges instead
+                // of sampling what lies just outside. Padding would reach into whatever sits
+                // beside the region (windows right under a bar), and clients damage their whole
+                // surface on every update, so any update there would recapture the cluster again.
+                let bbox = bbox.to_f64();
+                let a = bbox.loc.upscale(subregion.scale) + subregion.offset;
+                let b =
+                    (bbox.loc + bbox.size.to_point()).upscale(subregion.scale) + subregion.offset;
+                let a =
+                    Point::from(((a.x * scale).floor(), (a.y * scale).floor())).downscale(scale);
+                let b = Point::from(((b.x * scale).ceil(), (b.y * scale).ceil())).downscale(scale);
+                Rectangle::from_extremities(a, b).intersection(params.geometry)
+            })
+            .collect();
+        Some(geometries)
+    }
+}
+
+/// Most blur clusters a surface gets its own elements for.
+const MAX_BLUR_CLUSTERS: usize = 16;
+
+/// Blur region pieces this close (logical pixels, surface-local) share a cluster.
+const BLUR_CLUSTER_GAP: i32 = 8;
+
+#[derive(Debug)]
+struct BlurClusters {
+    /// The blur region the clusters were computed from.
+    source: Arc<Vec<Rectangle<i32, Logical>>>,
+    clusters: Vec<Arc<Vec<Rectangle<i32, Logical>>>>,
+}
+
+/// Non-xray effect parameters, resolved from the options and the blur config.
+struct NonxrayEffect {
+    blur_options: Option<BlurOptions>,
+    noise: f32,
+    saturation: f32,
+    brightness: f32,
+    contrast: f32,
+    alpha_mask: Option<AlphaMask>,
 }
 
 /// Texture unit the alpha-mask surface texture is bound to (`surface_tex` sampler).
