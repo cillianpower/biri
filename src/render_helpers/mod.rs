@@ -30,6 +30,7 @@ pub mod aux_texture;
 pub mod background_effect;
 pub mod blend;
 pub mod blur;
+pub mod blur_damage;
 pub mod border;
 pub mod capture;
 pub mod clipped_surface;

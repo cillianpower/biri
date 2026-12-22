@@ -568,6 +568,35 @@ pub trait Element {
     fn is_framebuffer_effect(&self) -> bool {
         false
     }
+
+    /// Narrows a "framebuffer effect" update to the parts that `below`, the damage underneath the
+    /// element, can actually change.
+    ///
+    /// `visible` is the part of the element inside the output. All rectangles, passed and returned,
+    /// are relative to the element.
+    ///
+    /// Returning `None` recaptures and redraws the whole element. Returning `Some` requires the
+    /// element to keep its earlier capture in the `cache`; the area to refresh is then passed in
+    /// the cache as [`CapturedDamage`](super::damage::CapturedDamage).
+    fn framebuffer_effect_damage(
+        &self,
+        scale: Scale<f64>,
+        visible: Rectangle<i32, Physical>,
+        below: &[Rectangle<i32, Physical>],
+    ) -> Option<FramebufferEffectDamage> {
+        let _ = (scale, visible, below);
+        None
+    }
+}
+
+/// What to update of a framebuffer effect, see [`Element::framebuffer_effect_damage`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FramebufferEffectDamage {
+    /// Damaged area below the element that it samples. Must lie within the passed damage, as
+    /// nothing else is guaranteed to be redrawn below the element.
+    pub capture: Vec<Rectangle<i32, Physical>>,
+    /// Area of the element that looks different because of it.
+    pub output: Vec<Rectangle<i32, Physical>>,
 }
 
 /// A single render element
@@ -671,6 +700,15 @@ where
 
     fn is_framebuffer_effect(&self) -> bool {
         (*self).is_framebuffer_effect()
+    }
+
+    fn framebuffer_effect_damage(
+        &self,
+        scale: Scale<f64>,
+        visible: Rectangle<i32, Physical>,
+        below: &[Rectangle<i32, Physical>],
+    ) -> Option<FramebufferEffectDamage> {
+        (*self).framebuffer_effect_damage(scale, visible, below)
     }
 }
 
@@ -1109,6 +1147,24 @@ macro_rules! render_elements_internal {
                         #[$meta]
                     )*
                     Self::$body(x) => $crate::render_elements_internal!(@call is_framebuffer_effect; x)
+                ),*,
+                Self::_GenericCatcher(_) => unreachable!(),
+            }
+        }
+
+        fn framebuffer_effect_damage(
+            &self,
+            scale: $crate::utils::Scale<f64>,
+            visible: $crate::utils::Rectangle<i32, $crate::utils::Physical>,
+            below: &[$crate::utils::Rectangle<i32, $crate::utils::Physical>],
+        ) -> Option<$crate::backend::renderer::element::FramebufferEffectDamage> {
+            match self {
+                $(
+                    #[allow(unused_doc_comments)]
+                    $(
+                        #[$meta]
+                    )*
+                    Self::$body(x) => $crate::render_elements_internal!(@call framebuffer_effect_damage; x, scale, visible, below)
                 ),*,
                 Self::_GenericCatcher(_) => unreachable!(),
             }
@@ -1801,6 +1857,15 @@ where
 
     fn is_framebuffer_effect(&self) -> bool {
         self.0.is_framebuffer_effect()
+    }
+
+    fn framebuffer_effect_damage(
+        &self,
+        scale: Scale<f64>,
+        visible: Rectangle<i32, Physical>,
+        below: &[Rectangle<i32, Physical>],
+    ) -> Option<FramebufferEffectDamage> {
+        self.0.framebuffer_effect_damage(scale, visible, below)
     }
 }
 

@@ -4,7 +4,8 @@ use std::sync::Once;
 use glam::{Mat3, Vec2};
 use niri_config::CornerRadius;
 use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::{Element, Id, RenderElement};
+use smithay::backend::renderer::damage::CapturedDamage;
+use smithay::backend::renderer::element::{Element, FramebufferEffectDamage, Id, RenderElement};
 use smithay::backend::renderer::gles::{
     ffi, Capability, GlesError, GlesFrame, GlesRenderer, GlesTexture, Uniform,
 };
@@ -12,15 +13,15 @@ use smithay::backend::renderer::utils::CommitCounter;
 use smithay::backend::renderer::{Frame as _, FrameContext, Offscreen, Texture as _};
 use smithay::gpu_span_location;
 use smithay::utils::user_data::UserDataMap;
-use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform};
+use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Size, Transform};
 
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 use crate::render_helpers::background_effect::{AlphaMask, RenderParams, ALPHA_MASK_UNIT};
 use crate::render_helpers::blend::FrameBlendState;
-use crate::render_helpers::blur::{Blur, BlurOptions};
+use crate::render_helpers::blur::{Blur, BlurDamage, BlurOptions};
 use crate::render_helpers::renderer::AsGlesFrame as _;
 use crate::render_helpers::shaders::{mat3_uniform, Shaders};
-use crate::render_helpers::{aux_texture, capture};
+use crate::render_helpers::{aux_texture, blur_damage, capture};
 use crate::utils::region::TransformedRegion;
 
 #[derive(Debug)]
@@ -100,6 +101,17 @@ impl FramebufferEffect {
 }
 
 impl FramebufferEffectElement {
+    /// Covers the part of the element that is ever drawn, relative to the element.
+    fn drawn_region(&self, size: Size<i32, Physical>) -> Vec<Rectangle<i32, Physical>> {
+        let bounds = Rectangle::from_size(size);
+        let Some(subregion) = &self.subregion else {
+            return vec![bounds];
+        };
+        let mut rects = Vec::new();
+        subregion.filter_damage(self.geometry, bounds, &[bounds], &mut rects);
+        blur_damage::cover(rects, size)
+    }
+
     fn compute_uniforms(
         &self,
         crop: Rectangle<f64, Logical>,
@@ -175,6 +187,41 @@ impl Element for FramebufferEffectElement {
     fn is_framebuffer_effect(&self) -> bool {
         true
     }
+
+    fn framebuffer_effect_damage(
+        &self,
+        scale: Scale<f64>,
+        visible: Rectangle<i32, Physical>,
+        below: &[Rectangle<i32, Physical>],
+    ) -> Option<FramebufferEffectDamage> {
+        // Keep to the simple case where one captured pixel is one output pixel. Otherwise (partly
+        // off-screen, or zoomed out) the capture is resampled as a whole.
+        let size = self.geometry(scale).size;
+        if visible != Rectangle::from_size(size)
+            || size != self.geometry.size.to_physical_precise_round(self.scale)
+        {
+            return None;
+        }
+
+        // The blur at any pixel reads up to margin away from it. So only damage within margin of
+        // the drawn region matters, and it only changes the drawn region within margin of itself.
+        let margin = blur_damage::margin(size, self.blur_options);
+        let region = self.drawn_region(size);
+        let sampled = region.iter().map(|rect| blur_damage::expand(*rect, margin));
+        let sampled = blur_damage::cover(sampled, size);
+
+        let mut damage = FramebufferEffectDamage::default();
+        for rect in below {
+            let affected = blur_damage::intersect(&[blur_damage::expand(*rect, margin)], &region);
+            if !affected.is_empty() {
+                damage.output.extend(affected);
+                damage
+                    .capture
+                    .extend(blur_damage::intersect(&[*rect], &sampled));
+            }
+        }
+        Some(damage)
+    }
 }
 
 impl RenderElement<GlesRenderer> for FramebufferEffectElement {
@@ -219,6 +266,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             };
             let clamp_scale = clamped_dst.size.to_f64() / dst.size.to_f64();
 
+            let element_dst = dst;
             let dst = transform.transform_rect_in(clamped_dst, &output_rect.size);
 
             // Compute size from our geometry and scale.
@@ -284,8 +332,24 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             let framebuffer = framebuffer.clone();
             drop(guard);
 
-            // Blit the framebuffer contents.
-            capture::capture_framebuffer_region(frame, dst, &framebuffer)?;
+            // Blit the framebuffer contents: only what changed, if we have the rest from before.
+            let captured = cache
+                .get::<CapturedDamage>()
+                .and_then(|captured| captured.0.take());
+            // From element-relative to framebuffer texture coordinates.
+            let to_texture = |mut rect: Rectangle<i32, Physical>| {
+                rect.loc += element_dst.loc;
+                let mut rect = transform.transform_rect_in(rect, &output_rect.size);
+                rect.loc -= dst.loc;
+                rect.to_logical(1).to_buffer(1, Transform::Normal, &dst.size.to_logical(1))
+            };
+            let captured = captured
+                .map(|rects| rects.into_iter().map(to_texture).collect::<Vec<_>>());
+            if let Some(captured) = &captured {
+                capture::capture_framebuffer_rects(frame, dst.loc, &framebuffer, captured)?;
+            } else {
+                capture::capture_framebuffer_region(frame, dst, &framebuffer)?;
+            }
 
             // If blur is off, use the unblurred texture.
             if self.blur_options.is_none() {
@@ -296,7 +360,13 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             if let Some((blur, options)) = blur {
                 let mut guard = frame.renderer();
                 let renderer = guard.as_mut();
-                match blur.render(renderer, &framebuffer, options) {
+                let region = captured.as_ref().map(|_| {
+                    let region = self.drawn_region(element_dst.size);
+                    region.into_iter().map(to_texture).collect::<Vec<_>>()
+                });
+                let damage = Option::zip(captured.as_ref(), region.as_ref())
+                    .map(|(source, output)| BlurDamage { source, output });
+                match blur.render_damage(renderer, &framebuffer, options, damage) {
                     Ok(blurred) => inner.intermediate = Some(blurred),
                     Err(err) => {
                         warn!("error rendering blur: {err:?}");

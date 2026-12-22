@@ -26,3 +26,6 @@ Cargo-downloaded dependencies in `vendor/cargo`, leaving this tracked library in
 
 Hardware validation is required before merging the HDR integration: SDR and HDR
 outputs, transitions and rollback, hotplug/modesets, screen capture and session lock.
+
+`Element::framebuffer_effect_damage` and `damage::CapturedDamage` are local additions
+that let a framebuffer effect update only the part affected by the damage below it.

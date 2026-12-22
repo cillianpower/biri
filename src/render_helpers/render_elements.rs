@@ -99,6 +99,17 @@ macro_rules! niri_render_elements {
                     $($name::$variant(elem) => elem.is_framebuffer_effect()),+
                 }
             }
+
+            fn framebuffer_effect_damage(
+                &self,
+                scale: smithay::utils::Scale<f64>,
+                visible: smithay::utils::Rectangle<i32, smithay::utils::Physical>,
+                below: &[smithay::utils::Rectangle<i32, smithay::utils::Physical>],
+            ) -> Option<smithay::backend::renderer::element::FramebufferEffectDamage> {
+                match self {
+                    $($name::$variant(elem) => elem.framebuffer_effect_damage(scale, visible, below)),+
+                }
+            }
         }
 
         impl smithay::backend::renderer::element::RenderElement<smithay::backend::renderer::gles::GlesRenderer>

@@ -94,6 +94,7 @@
 //! ```
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, VecDeque},
     ops::Range,
     sync::Once,
@@ -111,7 +112,9 @@ use crate::{
 
 use super::{
     Color32F,
-    element::{Element, Id, RenderElement, RenderElementState, RenderElementStates},
+    element::{
+        Element, FramebufferEffectDamage, Id, RenderElement, RenderElementState, RenderElementStates,
+    },
     sync::SyncPoint,
     utils::CommitCounter,
 };
@@ -188,6 +191,12 @@ struct RendererState {
     clear_color: Option<Color32F>,
 }
 
+/// Stored in a framebuffer effect's cache before each
+/// [`capture_framebuffer`](RenderElement::capture_framebuffer) call: the element-relative area that
+/// changed since the previous capture, or `None` to capture everything.
+#[derive(Debug, Default)]
+pub struct CapturedDamage(pub RefCell<Option<Vec<Rectangle<i32, Physical>>>>);
+
 /// Damage tracker for a single output
 #[derive(Debug)]
 pub struct OutputDamageTracker {
@@ -201,6 +210,8 @@ pub struct OutputDamageTracker {
     element_damage_index: Vec<usize>,
     element_opaque_regions: Vec<Rectangle<i32, Physical>>,
     element_visible_area_workhouse: Vec<Rectangle<i32, Physical>>,
+    /// Partial captures for the current frame, element-relative.
+    capture_damage: HashMap<Id, Vec<Rectangle<i32, Physical>>>,
     span: tracing::Span,
 }
 
@@ -267,6 +278,7 @@ impl OutputDamageTracker {
             element_damage_index: Default::default(),
             element_opaque_regions: Default::default(),
             element_visible_area_workhouse: Default::default(),
+            capture_damage: Default::default(),
             span: info_span!("renderer_damage"),
         }
     }
@@ -287,6 +299,7 @@ impl OutputDamageTracker {
             element_damage_index: Default::default(),
             element_opaque_regions: Default::default(),
             element_visible_area_workhouse: Default::default(),
+            capture_damage: Default::default(),
             last_state: Default::default(),
             span: info_span!("renderer_damage", output = output.name()),
         }
@@ -309,6 +322,7 @@ impl OutputDamageTracker {
             opaque_regions_index: Default::default(),
             element_damage_index: Default::default(),
             element_visible_area_workhouse: Default::default(),
+            capture_damage: Default::default(),
             last_state: Default::default(),
         }
     }
@@ -490,6 +504,7 @@ impl OutputDamageTracker {
         self.opaque_regions.clear();
         self.opaque_regions_index.clear();
         self.element_damage_index.clear();
+        self.capture_damage.clear();
 
         let mut element_render_states = RenderElementStates {
             states: HashMap::with_capacity(elements.len()),
@@ -711,26 +726,63 @@ impl OutputDamageTracker {
                 .as_ref()
                 .and_then(|states| states.states.get(element.id()));
 
-            if element_state.needs_capture
-                || with_element_state.is_some_and(|state| state.needs_capture)
-                || self
+            let mut capture_all =
+                element_state.needs_capture || with_element_state.is_some_and(|state| state.needs_capture);
+            let mut effect_damage = FramebufferEffectDamage::default();
+
+            if !capture_all {
+                let to_element = |mut rect: Rectangle<i32, Physical>| {
+                    rect.loc -= element_geometry.loc;
+                    rect
+                };
+                let below = self
                     .damage
                     .iter()
                     .skip(damage_index)
-                    .any(|d| d.overlaps(intersection))
-            {
-                element_state.needs_capture = true;
-                self.damage.push(intersection);
+                    .filter_map(|d| d.intersection(intersection))
+                    .map(to_element)
+                    .collect::<Vec<_>>();
+                if below.is_empty() {
+                    continue;
+                }
+
+                match element.framebuffer_effect_damage(output_scale, to_element(intersection), &below) {
+                    // The damage is out of the effect's reach.
+                    Some(damage) if damage.capture.is_empty() => continue,
+                    Some(damage) => effect_damage = damage,
+                    None => capture_all = true,
+                }
+            }
+
+            element_state.needs_capture = true;
+            if capture_all {
+                effect_damage.capture = vec![Rectangle::new(
+                    intersection.loc - element_geometry.loc,
+                    intersection.size,
+                )];
+                effect_damage.output = effect_damage.capture.clone();
+            }
+
+            let to_output = |mut rect: Rectangle<i32, Physical>| {
+                rect.loc += element_geometry.loc;
+                rect
+            };
+            self.damage.extend(effect_damage.output.into_iter().map(to_output));
+            for capture in effect_damage.capture.iter().copied().map(to_output) {
                 // also drop all opaque regions on top, so they don't block re-drawing below the blur element
                 for region in self.opaque_regions.iter_mut().take(opaque_regions_index) {
                     // we want to leave `self.opaque_regions_index` intact,
                     // fixing it up would be very involved, so lets do the next best thing
                     // and keep at least part of the opaque region, if possible.
-                    *region = Rectangle::subtract_rect(*region, intersection)
+                    *region = Rectangle::subtract_rect(*region, capture)
                         .into_iter()
                         .next()
                         .unwrap_or_default();
                 }
+            }
+            if !capture_all {
+                self.capture_damage
+                    .insert(element.id().clone(), effect_damage.capture);
             }
         }
 
@@ -938,6 +990,10 @@ impl OutputDamageTracker {
                         .effects_cache
                         .entry(element_id.clone())
                         .or_default();
+                    cache
+                        .get_or_insert(CapturedDamage::default)
+                        .0
+                        .replace(self.capture_damage.remove(element_id));
                     element.capture_framebuffer(&mut frame, element_src, element_geometry, cache)?;
                 }
 

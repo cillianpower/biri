@@ -7,9 +7,16 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::{ffi, link_program, GlesError, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{ContextId, Renderer as _, Texture as _};
 use smithay::gpu_span_location;
-use smithay::utils::{Buffer, Size};
+use smithay::utils::{Buffer, Rectangle, Size};
 
+use crate::render_helpers::blur_damage;
 use crate::render_helpers::shaders::Shaders;
+
+#[cfg(test)]
+thread_local! {
+    /// Pixels drawn by all blur passes, for measuring partial updates.
+    pub static PIXELS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Debug)]
 pub struct Blur {
@@ -20,12 +27,34 @@ pub struct Blur {
     ///
     /// Created lazily and stored here to avoid recreating blur textures frequently.
     textures: Vec<GlesTexture>,
+    /// Upsampling results for the levels between the output and the smallest texture.
+    ///
+    /// Separate from the downsampling results in `textures`, so that both are still around for the
+    /// next partial update.
+    up_textures: Vec<GlesTexture>,
+    /// Whether the textures hold a complete blur that can be updated partially.
+    complete: bool,
+}
+
+/// The part of a blur to update.
+#[derive(Debug, Clone, Copy)]
+pub struct BlurDamage<'a> {
+    /// What changed in the source since the last render.
+    pub source: &'a [Rectangle<i32, Buffer>],
+    /// The only part of the output that will be used, now or later.
+    pub output: &'a [Rectangle<i32, Buffer>],
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct BlurOptions {
     pub passes: u8,
     pub offset: f64,
+}
+
+impl BlurOptions {
+    pub fn passes(&self) -> usize {
+        self.passes.clamp(1, 31) as usize
+    }
 }
 
 impl From<niri_config::Blur> for BlurOptions {
@@ -100,6 +129,8 @@ impl Blur {
             program,
             renderer_context_id: renderer.context_id(),
             textures: Vec::new(),
+            up_textures: Vec::new(),
+            complete: false,
         })
     }
 
@@ -115,7 +146,7 @@ impl Blur {
     ) -> anyhow::Result<()> {
         let _span = tracy_client::span!("Blur::prepare_textures");
 
-        let passes = options.passes.clamp(1, 31) as usize;
+        let passes = options.passes();
         let size = source.size();
 
         if let Some(output) = self.textures.first_mut() {
@@ -135,6 +166,11 @@ impl Blur {
                 // happen anyway, and this is simpler.
                 self.textures.clear();
             }
+        }
+
+        if self.textures.len() != passes + 1 {
+            self.up_textures.clear();
+            self.complete = false;
         }
 
         // Create any missing textures.
@@ -160,6 +196,14 @@ impl Blur {
         // Drop any no longer needed textures.
         self.textures.drain(passes + 1..);
 
+        for level in &self.textures[1..passes] {
+            if self.up_textures.len() < passes - 1 {
+                let texture = create_texture(Fourcc::Abgr8888, level.size())
+                    .context("error creating texture")?;
+                self.up_textures.push(texture);
+            }
+        }
+
         Ok(())
     }
 
@@ -169,6 +213,19 @@ impl Blur {
         source: &GlesTexture,
         options: BlurOptions,
     ) -> anyhow::Result<GlesTexture> {
+        self.render_damage(renderer, source, options, None)
+    }
+
+    /// Renders the blur, redrawing only what `damage` affects if the last render is still around.
+    ///
+    /// The options and the source must be the same as in the last render, other than the damage.
+    pub fn render_damage(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        source: &GlesTexture,
+        options: BlurOptions,
+        damage: Option<BlurDamage>,
+    ) -> anyhow::Result<GlesTexture> {
         let _span = tracy_client::span!("Blur::render");
         trace!("rendering blur");
 
@@ -177,7 +234,7 @@ impl Blur {
             "wrong renderer"
         );
 
-        let passes = options.passes.clamp(1, 31) as usize;
+        let passes = options.passes();
         let size = source.size();
 
         ensure!(
@@ -199,11 +256,69 @@ impl Blur {
             "output texture has a non-unique reference"
         );
 
+        ensure!(
+            self.up_textures.len() == passes - 1,
+            "wrong upsampling textures len"
+        );
+
+        // Find what to draw in every pass.
+        let whole = |texture: &GlesTexture| vec![Rectangle::from_size(texture.size())];
+        let damage = damage.filter(|_| self.complete);
+        let mut down_damage = Vec::with_capacity(passes);
+        let mut up_damage = Vec::with_capacity(passes);
+        if let Some(damage) = damage {
+            let sizes = blur_damage::level_sizes(size, passes);
+            let mut rects = damage.source.to_vec();
+            for pair in sizes.windows(2) {
+                let (src, dst) = (pair[0], pair[1]);
+                let reach = |s, d| blur_damage::down_reach(s, d, options.offset);
+                let next = rects
+                    .iter()
+                    .map(|rect| blur_damage::propagate(*rect, src, dst, reach));
+                rects = blur_damage::cover(next, dst);
+                down_damage.push(rects.clone());
+            }
+            for pair in sizes.windows(2).rev() {
+                let (src, dst) = (pair[1], pair[0]);
+                let reach = |_, _| blur_damage::up_reach(options.offset);
+                let next = rects
+                    .iter()
+                    .map(|rect| blur_damage::propagate(*rect, src, dst, reach));
+                rects = blur_damage::cover(next, dst);
+                up_damage.push(rects.clone());
+            }
+            // Nothing reads the full-sized output other than the caller.
+            if let Some(rects) = up_damage.last_mut() {
+                *rects = blur_damage::intersect(rects, damage.output);
+            }
+        } else {
+            down_damage.extend(self.textures[1..].iter().map(whole));
+            up_damage.extend(self.textures[..passes].iter().rev().map(whole));
+        }
+
+        #[cfg(test)]
+        PIXELS.with(|pixels| {
+            let rects = down_damage.iter().chain(&up_damage);
+            pixels.set(pixels.get() + rects.map(|rects| blur_damage::area(rects)).sum::<i64>());
+        });
+
+        // In case we fail half-way.
+        self.complete = false;
+
+        let draw = |gl: &ffi::Gles2, damage: &[Rectangle<i32, Buffer>]| {
+            for rect in damage {
+                unsafe {
+                    gl.Scissor(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
+                    gl.DrawArrays(ffi::TRIANGLES, 0, 6);
+                }
+            }
+        };
+
         renderer.with_profiled_context(gpu_span_location!("Blur::render"), |gl| unsafe {
             while gl.GetError() != ffi::NO_ERROR {}
 
             gl.Disable(ffi::BLEND);
-            gl.Disable(ffi::SCISSOR_TEST);
+            gl.Enable(ffi::SCISSOR_TEST);
 
             gl.ActiveTexture(ffi::TEXTURE0);
 
@@ -230,7 +345,7 @@ impl Blur {
 
             let src = once(source).chain(&self.textures[1..]);
             let dst = &self.textures[1..];
-            for (src, dst) in zip(src, dst) {
+            for ((src, dst), damage) in zip(zip(src, dst), &down_damage) {
                 let dst_size = dst.size();
                 let w = dst_size.w;
                 let h = dst_size.h;
@@ -265,7 +380,7 @@ impl Blur {
                     ffi::CLAMP_TO_EDGE as i32,
                 );
 
-                gl.DrawArrays(ffi::TRIANGLES, 0, 6);
+                draw(gl, damage);
             }
 
             gl.DisableVertexAttribArray(program.attrib_vert as u32);
@@ -288,9 +403,10 @@ impl Blur {
                 vertices.as_ptr().cast(),
             );
 
-            let src = self.textures.iter().rev();
-            let dst = self.textures.iter().rev().skip(1);
-            for (src, dst) in zip(src, dst) {
+            let ups = || self.up_textures.iter().rev();
+            let src = self.textures.last().into_iter().chain(ups());
+            let dst = ups().chain(&self.textures[..1]);
+            for ((src, dst), damage) in zip(zip(src, dst), &up_damage) {
                 let dst_size = dst.size();
                 let w = dst_size.w;
                 let h = dst_size.h;
@@ -328,15 +444,17 @@ impl Blur {
                     ffi::CLAMP_TO_EDGE as i32,
                 );
 
-                gl.DrawArrays(ffi::TRIANGLES, 0, 6);
+                draw(gl, damage);
             }
 
             gl.DisableVertexAttribArray(program.attrib_vert as u32);
 
+            gl.Disable(ffi::SCISSOR_TEST);
             gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
             gl.DeleteFramebuffers(fbos.len() as _, fbos.as_ptr());
         })?;
 
+        self.complete = true;
         Ok(self.textures[0].clone())
     }
 }

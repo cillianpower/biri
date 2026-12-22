@@ -7,6 +7,7 @@ mod test_input_backend;
 
 mod animations;
 mod binds;
+mod blur_damage;
 mod carousel;
 mod color_management;
 mod floating;
