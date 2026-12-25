@@ -24,7 +24,7 @@ use super::scrolling::{
     Column, ColumnWidth, ScrollDirection, ScrollingSpace, ScrollingSpaceRenderElement,
 };
 use super::shadow::Shadow;
-use super::tile::{Tile, TileRenderSnapshot};
+use super::tile::{fullscreen_window_size, Tile, TileRenderSnapshot};
 use super::{
     ActivateWindow, HitType, InsertPosition, InteractiveResizeData, LayoutElement, Options,
     RemovedTile, SizeFrac, StickyRestoreInfo, StickyRestorePosition,
@@ -1066,7 +1066,7 @@ impl<W: LayoutElement> Workspace<W> {
         });
         toplevel.with_pending_state(|state| {
             if state.states.contains(xdg_toplevel::State::Fullscreen) {
-                let size = self.view_size.to_i32_round();
+                let size = fullscreen_window_size(self.view_size, &self.options).to_i32_round();
 
                 // We ignore the window's requested min/max here, but still apply our own.
                 let size = rules.apply_max_size(size);

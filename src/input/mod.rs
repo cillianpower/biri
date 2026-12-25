@@ -6413,6 +6413,24 @@ fn bind_allowed_during_screenshot(bind: &Bind, pressed: bool) -> bool {
     }
 }
 
+fn apply_custom_accel(
+    device: &input::Device,
+    motion: &niri_config::input::AccelPoints,
+    scroll: Option<&niri_config::input::AccelPoints>,
+) -> Result<(), input::DeviceConfigError> {
+    let config = input::AccelConfig::new(input::AccelProfile::Custom)
+        .ok_or(input::DeviceConfigError::Unsupported)?;
+    let set = |accel_type, curve: &niri_config::input::AccelPoints| {
+        let points: Vec<f64> = curve.points.iter().map(|p| p.0).collect();
+        config.set_points(accel_type, curve.step.0, &points)
+    };
+    set(input::AccelType::Motion, motion)?;
+    if let Some(scroll) = scroll {
+        set(input::AccelType::Scroll, scroll)?;
+    }
+    device.config_accel_apply(config)
+}
+
 pub fn apply_libinput_settings(
     config: &niri_config::Input,
     device: &mut input::Device,
@@ -6452,7 +6470,11 @@ pub fn apply_libinput_settings(
             let _ = device.config_tap_set_drag_enabled(default);
         }
 
-        if let Some(accel_profile) = c.accel_profile {
+        if let Some(points) = &c.accel_points {
+            if let Err(err) = apply_custom_accel(device, points, c.scroll_points.as_ref()) {
+                warn!("error applying touchpad accel-points: {err:?}");
+            }
+        } else if let Some(accel_profile) = c.accel_profile {
             let _ = device.config_accel_set_profile(accel_profile.into());
         } else if let Some(default) = device.config_accel_default_profile() {
             let _ = device.config_accel_set_profile(default);

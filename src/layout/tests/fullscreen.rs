@@ -770,3 +770,47 @@ fn swap_without_focus_of_fullscreen_window() {
 
     check_ops(ops);
 }
+
+#[test]
+fn fullscreen_inset_top() {
+    let mut options = Options::default();
+    options.layout.fullscreen_inset_top = 32.;
+
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::FullscreenWindow(1),
+        Op::Communicate(1),
+        Op::CompleteAnimations,
+    ];
+    let mut layout = check_ops_with_options(options, ops);
+
+    let mon = layout.active_monitor_ref().unwrap();
+    // The bar in the strip stays above the window, but it still counts as fullscreen.
+    assert!(!mon.render_above_top_layer());
+    assert!(mon.fullscreen_window_above_top_layer().is_some());
+
+    let (tile, _) = mon
+        .active_workspace_ref()
+        .tiles_with_render_positions()
+        .next()
+        .map(|(tile, pos, _)| (tile, pos))
+        .unwrap();
+    // The tile fills the view, and the window sits below the strip.
+    assert_eq!(tile.tile_size(), Size::from((1280., 720.)));
+    assert_eq!(tile.window_size(), Size::from((1280., 688.)));
+    assert_eq!(tile.window_loc(), Point::from((0., 32.)));
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::FullscreenWindow(1),
+            Op::Communicate(1),
+            Op::CompleteAnimations,
+        ],
+    );
+    let mon = layout.active_monitor_ref().unwrap();
+    assert!(mon.fullscreen_window_above_top_layer().is_none());
+}

@@ -117,6 +117,25 @@ layout {
 }
 ```
 
+### `fullscreen-inset-top`
+
+<sup>Since: next release</sup>
+
+Leave a strip at the top of the screen free of fullscreen windows, in logical pixels.
+Meant for displays with a camera notch: set it to the notch's height on that output.
+
+Fullscreen windows are that much shorter and sit below the strip, which is filled with `fullscreen-backdrop-color`.
+The layer-shell top layer stays visible above fullscreen windows, so a bar can keep using the strip.
+The default is 0, which makes fullscreen windows cover the whole output, including the top layer.
+
+```kdl
+output "eDP-1" {
+    layout {
+        fullscreen-inset-top 32
+    }
+}
+```
+
 ### `main-axis`
 
 <sup>Since: next release</sup>

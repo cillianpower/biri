@@ -303,6 +303,16 @@ pub(super) struct AlphaAnimation {
     offscreen: OffscreenBuffer,
 }
 
+/// Size to request for a fullscreen window: the view without the fullscreen inset.
+pub(super) fn fullscreen_window_size(
+    view_size: Size<f64, Logical>,
+    options: &Options,
+) -> Size<f64, Logical> {
+    let mut size = view_size;
+    size.h = f64::max(1., size.h - options.layout.fullscreen_inset_top);
+    size
+}
+
 impl<W: LayoutElement> Tile<W> {
     pub fn new(
         window: W,
@@ -1063,6 +1073,14 @@ impl<W: LayoutElement> Tile<W> {
         loc.x += (target_size.w - window_size.w) / 2.;
         loc.y += (target_size.h - window_size.h) / 2.;
 
+        // With a fullscreen inset, center the window in the area below the inset instead. Follow the
+        // fullscreen progress, so that the strip grows and shrinks with the un/fullscreen animation.
+        let inset = self.options.layout.fullscreen_inset_top;
+        if inset > 0. {
+            let slack = f64::max(0., target_size.h - window_size.h);
+            loc.y += self.fullscreen_progress() * f64::min(slack, inset) / 2.;
+        }
+
         // Round to physical pixels.
         loc = loc
             .to_physical_precise_round(self.scale)
@@ -1278,7 +1296,7 @@ impl<W: LayoutElement> Tile<W> {
     }
 
     pub fn request_fullscreen(&mut self, animate: bool, transaction: Option<Transaction>) {
-        let size = self.view_size.to_i32_round();
+        let size = fullscreen_window_size(self.view_size, &self.options).to_i32_round();
         let rules = self.window.rules();
         let size = rules.apply_max_size(size);
         let size = rules.apply_min_size(size);

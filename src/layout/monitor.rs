@@ -2677,7 +2677,10 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn render_above_top_layer(&self) -> bool {
-        self.fullscreen_window_above_top_layer().is_some()
+        // The fullscreen inset leaves room for the top layer (e.g. a bar beside a display notch), so
+        // keep the top layer above the window.
+        self.options.layout.fullscreen_inset_top == 0.
+            && self.fullscreen_window_above_top_layer().is_some()
     }
 
     pub fn render_insert_hint_between_workspaces<R: NiriRenderer>(

@@ -1667,6 +1667,8 @@ mod tests {
                     accel_profile: Some(
                         Flat,
                     ),
+                    accel_points: None,
+                    scroll_points: None,
                     scroll_method: Some(
                         TwoFinger,
                     ),
@@ -2148,6 +2150,7 @@ mod tests {
                 empty_workspace_above_first: false,
                 default_column_display: Tabbed,
                 gaps: 8.0,
+                fullscreen_inset_top: 0.0,
                 struts: Struts {
                     left: FloatOrInt(
                         1.0,

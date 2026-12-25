@@ -231,6 +231,17 @@ pub enum TrackLayout {
     Window,
 }
 
+/// A libinput custom acceleration function: output speeds at multiples of `step`.
+#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+pub struct AccelPoints {
+    /// Input speed between two points, in device units per millisecond.
+    #[knuffel(property)]
+    pub step: FloatOrInt<0, 65535>,
+    /// Output speeds in logical pixels per millisecond, starting at input speed 0.
+    #[knuffel(arguments)]
+    pub points: Vec<FloatOrInt<0, 65535>>,
+}
+
 #[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
 pub struct ScrollFactor {
     #[knuffel(argument)]
@@ -272,6 +283,10 @@ pub struct Touchpad {
     pub accel_speed: FloatOrInt<-1, 1>,
     #[knuffel(child, unwrap(argument, str))]
     pub accel_profile: Option<AccelProfile>,
+    #[knuffel(child)]
+    pub accel_points: Option<AccelPoints>,
+    #[knuffel(child)]
+    pub scroll_points: Option<AccelPoints>,
     #[knuffel(child, unwrap(argument, str))]
     pub scroll_method: Option<ScrollMethod>,
     #[knuffel(child, unwrap(argument))]
@@ -925,5 +940,24 @@ mod tests {
             2.0,
         )
         ");
+    }
+
+    #[test]
+    fn parse_touchpad_accel_points() {
+        let parsed = do_parse(
+            r#"
+            touchpad {
+                accel-points step=1.5 0 0.25 1
+                scroll-points step=1 0 0.1
+            }
+            "#,
+        );
+        let motion = parsed.touchpad.accel_points.unwrap();
+        assert_eq!(motion.step.0, 1.5);
+        assert_eq!(
+            motion.points.iter().map(|p| p.0).collect::<Vec<_>>(),
+            [0., 0.25, 1.]
+        );
+        assert_eq!(parsed.touchpad.scroll_points.unwrap().points.len(), 2);
     }
 }
