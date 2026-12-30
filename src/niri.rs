@@ -107,6 +107,7 @@ use smithay::wayland::session_lock::{LockSurface, SessionLockManagerState, Sessi
 use smithay::wayland::shell::kde::decoration::KdeDecorationState;
 use smithay::wayland::shell::wlr_layer::{self, Layer, WlrLayerShellState};
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
+use smithay::wayland::shell::xdg::dialog::XdgDialogState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shm::ShmState;
 #[cfg(test)]
@@ -346,6 +347,7 @@ pub struct Niri {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub xdg_decoration_state: XdgDecorationState,
+    pub xdg_dialog_state: XdgDialogState,
     pub kde_decoration_state: KdeDecorationState,
     pub layer_shell_state: WlrLayerShellState,
     pub session_lock_state: SessionLockManagerState,
@@ -3174,6 +3176,7 @@ impl Niri {
             &display_handle,
             [WmCapabilities::Fullscreen, WmCapabilities::Maximize],
         );
+        let xdg_dialog_state = XdgDialogState::new::<State>(&display_handle);
         let xdg_decoration_state =
             XdgDecorationState::new_with_filter::<State, _>(&display_handle, |client| {
                 client
@@ -3481,6 +3484,7 @@ impl Niri {
             compositor_state,
             xdg_shell_state,
             xdg_decoration_state,
+            xdg_dialog_state,
             kde_decoration_state,
             layer_shell_state,
             session_lock_state,

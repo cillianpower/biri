@@ -16,3 +16,9 @@ Use `switch-focus-between-floating-and-tiling` to switch the focus between the t
 When focused on the floating layout, binds (like `focus-column-right`) will operate on the floating window.
 
 You can precisely position a floating window with a command like `niri msg action move-floating-window -x 100 -y 200`.
+
+### Modal dialogs
+
+A dialog that says it blocks its parent (through [xdg-dialog](https://wayland.app/protocols/xdg-dialog-v1), as GTK's modal windows do) stays with it.
+When the parent is tiled, the dialog moves along as the parent scrolls, off the screen too.
+Focusing the parent focuses the dialog instead, and scrolls the parent into view.

@@ -89,6 +89,12 @@ struct Data {
     /// Not rounded to physical pixels.
     logical_pos: Point<f64, Logical>,
 
+    /// How much further than `logical_pos` the tile has gone along with the window it belongs to.
+    ///
+    /// `logical_pos` always keeps a part of the tile on screen; an attached dialog leaves the
+    /// screen with its parent.
+    follow: Point<f64, Logical>,
+
     /// Cached actual size of the tile.
     size: Size<f64, Logical>,
 
@@ -105,6 +111,7 @@ impl Data {
         let mut rv = Self {
             pos: Point::default(),
             logical_pos: Point::default(),
+            follow: Point::default(),
             size: Size::default(),
             working_area,
         };
@@ -181,9 +188,25 @@ impl Data {
 
     pub fn set_logical_pos(&mut self, logical_pos: Point<f64, Logical>) {
         self.pos = Self::logical_to_size_frac_in_working_area(self.working_area, logical_pos);
+        self.follow = Point::default();
 
         // This will clamp the logical position to the current working area.
         self.recompute_logical_pos();
+    }
+
+    fn shown_pos(&self) -> Point<f64, Logical> {
+        self.logical_pos + self.follow
+    }
+
+    /// Moves along with the parent, off the screen too.
+    fn follow_by(&mut self, delta: Point<f64, Logical>) {
+        let target = self.shown_pos() + delta;
+        self.set_logical_pos(target);
+        self.follow = target - self.logical_pos;
+        // Leave no rounding error from the conversions behind.
+        if self.follow.x.abs() < 0.001 && self.follow.y.abs() < 0.001 {
+            self.follow = Point::default();
+        }
     }
 
     pub fn center(&self) -> Point<f64, Logical> {
@@ -301,15 +324,29 @@ impl<W: LayoutElement> FloatingSpace<W> {
         self.tiles.iter_mut()
     }
 
+    /// Moves an attached dialog along with its parent.
+    pub fn follow_by(&mut self, id: &W::Id, delta: Point<f64, Logical>) {
+        if let Some(idx) = self.idx_of(id) {
+            self.data[idx].follow_by(delta);
+        }
+    }
+
+    /// Brings a dialog that is no longer attached back to where a floating window can be.
+    pub fn stop_following(&mut self, id: &W::Id) {
+        if let Some(idx) = self.idx_of(id) {
+            self.data[idx].follow = Point::default();
+        }
+    }
+
     pub fn tiles_with_offsets(&self) -> impl Iterator<Item = (&Tile<W>, Point<f64, Logical>)> + '_ {
-        let offsets = self.data.iter().map(|d| d.logical_pos);
+        let offsets = self.data.iter().map(|d| d.shown_pos());
         zip(&self.tiles, offsets)
     }
 
     pub fn tiles_with_offsets_mut(
         &mut self,
     ) -> impl Iterator<Item = (&mut Tile<W>, Point<f64, Logical>)> + '_ {
-        let offsets = self.data.iter().map(|d| d.logical_pos);
+        let offsets = self.data.iter().map(|d| d.shown_pos());
         zip(&mut self.tiles, offsets)
     }
 

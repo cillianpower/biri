@@ -45,6 +45,14 @@ use crate::utils::{
 };
 use crate::window::ResolvedWindowRules;
 
+/// A modal dialog that stays with the tiled window it blocks.
+#[derive(Debug)]
+struct AttachedDialog<Id> {
+    dialog: Id,
+    parent: Id,
+    parent_center: Point<f64, Logical>,
+}
+
 #[derive(Debug)]
 pub struct Workspace<W: LayoutElement> {
     /// The scrollable-tiling layout.
@@ -55,6 +63,9 @@ pub struct Workspace<W: LayoutElement> {
 
     /// Whether the floating layout is active instead of the scrolling layout.
     floating_is_active: FloatingActive,
+
+    /// Modal dialogs over tiled windows, and where the middle of their parent was last.
+    attached_dialogs: Vec<AttachedDialog<W::Id>>,
 
     /// The original outputs of this workspace, in preference order.
     ///
@@ -291,6 +302,7 @@ impl<W: LayoutElement> Workspace<W> {
             scrolling,
             floating,
             floating_is_active: FloatingActive::new(floating_hidden),
+            attached_dialogs: Vec::new(),
             original_outputs,
             scale,
             transform: output.current_transform(),
@@ -361,6 +373,7 @@ impl<W: LayoutElement> Workspace<W> {
             scrolling,
             floating,
             floating_is_active: FloatingActive::new(floating_hidden),
+            attached_dialogs: Vec::new(),
             output: None,
             scale,
             transform: Transform::Normal,
@@ -416,6 +429,74 @@ impl<W: LayoutElement> Workspace<W> {
     pub fn advance_animations(&mut self) {
         self.scrolling.advance_animations();
         self.floating.advance_animations();
+        self.move_attached_dialogs();
+    }
+
+    /// Keeps modal dialogs in place over their tiled parents as those scroll, move and resize.
+    fn move_attached_dialogs(&mut self) {
+        let mut attached = Vec::new();
+        for dialog in self.floating.tiles().map(Tile::window) {
+            if !dialog.is_modal() {
+                continue;
+            }
+            let parent = self
+                .scrolling
+                .tiles_with_render_positions()
+                .find(|(tile, _, _)| dialog.is_child_of(tile.window()));
+            if let Some((tile, pos, _)) = parent {
+                attached.push(AttachedDialog {
+                    dialog: dialog.id().clone(),
+                    parent: tile.window().id().clone(),
+                    parent_center: pos + tile.animated_tile_size().downscale(2.).to_point(),
+                });
+            }
+        }
+
+        for old in &self.attached_dialogs {
+            let new = attached
+                .iter()
+                .find(|new| new.dialog == old.dialog && new.parent == old.parent);
+            if let Some(new) = new {
+                let delta = new.parent_center - old.parent_center;
+                if delta != Point::default() {
+                    self.floating.follow_by(&new.dialog, delta);
+                }
+            } else {
+                self.floating.stop_following(&old.dialog);
+            }
+        }
+
+        self.attached_dialogs = attached;
+    }
+
+    /// The window to focus when `window` is asked for: the dialog blocking it, if there is one.
+    fn blocking_dialog(&self, window: &W::Id) -> Option<W::Id> {
+        if self.is_floating_hidden() {
+            return None;
+        }
+
+        let mut blocked = self.windows().find(|win| win.id() == window)?;
+        let mut dialog = None;
+        // Parents can't loop, but don't depend on it.
+        for _ in 0..self.floating.tiles().count() {
+            let next = self
+                .floating
+                .tiles()
+                .map(Tile::window)
+                .find(|win| win.is_modal() && win.is_child_of(blocked));
+            let Some(next) = next else { break };
+            blocked = next;
+            dialog = Some(next.id().clone());
+        }
+        dialog
+    }
+
+    /// Scrolls the tiled window that a dialog is attached to into view.
+    fn show_parent_of(&mut self, dialog: &W::Id) {
+        let attached = self.attached_dialogs.iter().find(|x| x.dialog == *dialog);
+        if let Some(parent) = attached.map(|x| x.parent.clone()) {
+            self.scrolling.activate_window(&parent);
+        }
     }
 
     pub fn are_animations_ongoing(&self) -> bool {
@@ -2127,7 +2208,11 @@ impl<W: LayoutElement> Workspace<W> {
     }
 
     pub fn activate_window(&mut self, window: &W::Id) -> bool {
+        let dialog = self.blocking_dialog(window);
+        let window = dialog.as_ref().unwrap_or(window);
+
         if self.floating.activate_window(window) {
+            self.show_parent_of(window);
             self.activate_floating();
             true
         } else if self.scrolling.activate_window(window) {
@@ -2139,7 +2224,11 @@ impl<W: LayoutElement> Workspace<W> {
     }
 
     pub fn activate_window_without_raising(&mut self, window: &W::Id) -> bool {
+        let dialog = self.blocking_dialog(window);
+        let window = dialog.as_ref().unwrap_or(window);
+
         if self.floating.activate_window_without_raising(window) {
+            self.show_parent_of(window);
             self.activate_floating();
             true
         } else if self.scrolling.activate_window(window) {

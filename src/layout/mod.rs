@@ -328,6 +328,9 @@ pub trait LayoutElement {
 
     fn is_child_of(&self, parent: &Self) -> bool;
 
+    /// Whether the window is a dialog that blocks its parent.
+    fn is_modal(&self) -> bool;
+
     fn rules(&self) -> &ResolvedWindowRules;
 
     /// The shader that should render for this window right now: the runtime override (from the

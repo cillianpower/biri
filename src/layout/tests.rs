@@ -28,6 +28,7 @@ impl<W: LayoutElement> Default for Layout<W> {
 struct TestWindowInner {
     id: usize,
     parent_id: Cell<Option<usize>>,
+    is_modal: bool,
     bbox: Cell<Rectangle<i32, Logical>>,
     initial_bbox: Rectangle<i32, Logical>,
     requested_size: Cell<Option<Size<i32, Logical>>>,
@@ -54,6 +55,7 @@ struct TestWindowParams {
     id: usize,
     #[proptest(strategy = "arbitrary_parent_id()")]
     parent_id: Option<usize>,
+    is_modal: bool,
     is_floating: bool,
     #[proptest(strategy = "arbitrary_bbox()")]
     bbox: Rectangle<i32, Logical>,
@@ -68,6 +70,7 @@ impl TestWindowParams {
         Self {
             id,
             parent_id: None,
+            is_modal: false,
             is_floating: false,
             bbox: Rectangle::from_size(Size::from((100, 200))),
             min_max_size: Default::default(),
@@ -81,6 +84,7 @@ impl TestWindow {
         Self(Rc::new(TestWindowInner {
             id: params.id,
             parent_id: Cell::new(params.parent_id),
+            is_modal: params.is_modal,
             bbox: Cell::new(params.bbox),
             initial_bbox: params.bbox,
             requested_size: Cell::new(None),
@@ -261,6 +265,10 @@ impl LayoutElement for TestWindow {
 
     fn is_child_of(&self, parent: &Self) -> bool {
         self.0.parent_id.get() == Some(parent.0.id)
+    }
+
+    fn is_modal(&self) -> bool {
+        self.0.is_modal
     }
 
     fn refresh(&self) {}
@@ -9414,4 +9422,78 @@ fn view_gesture_can_center_single_column_on_both_axes() {
         layout.verify_invariants();
         assert!((layout.active_workspace().unwrap().scrolling().view_pos() - target).abs() < 1.);
     }
+}
+
+fn dialog_over_tiled(is_modal: bool) -> Layout<TestWindow> {
+    let mut ops = vec![Op::AddOutput(1)];
+    for id in 1..=3 {
+        ops.push(Op::AddWindow {
+            params: TestWindowParams::new(id),
+        });
+        ops.push(Op::SetColumnWidth(SizeChange::SetProportion(90.)));
+        ops.push(Op::Communicate(id));
+    }
+    ops.push(Op::FocusColumnFirst);
+    ops.push(Op::CompleteAnimations);
+    ops.push(Op::AddWindow {
+        params: TestWindowParams {
+            parent_id: Some(1),
+            is_modal,
+            is_floating: true,
+            ..TestWindowParams::new(4)
+        },
+    });
+    ops.push(Op::CompleteAnimations);
+    ops.push(Op::AdvanceAnimations { msec_delta: 1 });
+    check_ops(ops)
+}
+
+fn shown_x(layout: &Layout<TestWindow>, id: usize) -> f64 {
+    let ws = layout.active_workspace().unwrap();
+    let mut tiles = ws.tiles_with_render_positions();
+    tiles
+        .find(|(tile, _, _)| *tile.window().id() == id)
+        .unwrap()
+        .1
+        .x
+}
+
+#[test]
+fn modal_dialog_scrolls_with_its_parent_and_back() {
+    let mut layout = dialog_over_tiled(true);
+    let gap = shown_x(&layout, 4) - shown_x(&layout, 1);
+    let start = shown_x(&layout, 4);
+
+    let settle = [
+        Op::CompleteAnimations,
+        Op::AdvanceAnimations { msec_delta: 1 },
+    ];
+    check_ops_on_layout(&mut layout, [Op::FocusWindow(3)]);
+    check_ops_on_layout(&mut layout, settle.clone());
+    // Wholly off the screen, further than a floating window can go by itself.
+    assert!(shown_x(&layout, 4) < -200., "{}", shown_x(&layout, 4));
+    assert!((shown_x(&layout, 4) - shown_x(&layout, 1) - gap).abs() < 1.);
+
+    // Asking for the blocked window gives its dialog, with the window in view under it.
+    check_ops_on_layout(&mut layout, [Op::FocusWindow(1)]);
+    check_ops_on_layout(&mut layout, settle);
+    assert_eq!(layout.focus().map(|win| *win.id()), Some(4));
+    assert!((shown_x(&layout, 4) - start).abs() < 1.);
+}
+
+#[test]
+fn dialog_that_is_not_modal_stays_and_does_not_block() {
+    let mut layout = dialog_over_tiled(false);
+    let start = shown_x(&layout, 4);
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::FocusWindow(3),
+            Op::CompleteAnimations,
+            Op::AdvanceAnimations { msec_delta: 1 },
+        ],
+    );
+    assert_eq!(shown_x(&layout, 4), start);
+    check_ops_on_layout(&mut layout, [Op::FocusWindow(1)]);
+    assert_eq!(layout.focus().map(|win| *win.id()), Some(1));
 }
