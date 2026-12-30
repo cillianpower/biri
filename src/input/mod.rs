@@ -7,6 +7,7 @@ use std::time::Duration;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::RegistrationToken;
 use input::event::gesture::GestureEventCoordinates as _;
+use input::event::pointer::PointerEventTrait;
 use niri_config::{
     Action, Bind, Binds, BoundAction, Config, Key, ModKey, Modifiers, MruDirection, MruFilter,
     MruScope, SwitchBinds, Trigger, WorkspaceReference,
@@ -80,6 +81,7 @@ pub mod scroll_tracker;
 pub mod spatial_movement_grab;
 pub mod swipe_tracker;
 pub mod touch_overview_grab;
+pub mod touchpad_motion;
 
 use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
 
@@ -306,6 +308,23 @@ impl State {
                 self.niri.touch.remove(device);
                 self.niri.tablets.remove(device);
                 self.niri.devices.remove(device);
+            }
+            InputEvent::PointerMotion { event } => {
+                let config = self.niri.config.borrow();
+                let is_touchpad = Event::device(event).config_tap_finger_count() > 0;
+                if let Some(curve) = config
+                    .input
+                    .touchpad
+                    .accel_points
+                    .as_ref()
+                    .filter(|_| is_touchpad)
+                {
+                    // The custom profile has no fallback curve set, so these are device units.
+                    let delta = (event.dx_unaccelerated(), event.dy_unaccelerated());
+                    let time = PointerEventTrait::time_usec(event);
+                    self.niri.touchpad_motion_delta =
+                        Some(self.niri.touchpad_motion.push(curve, delta, time));
+                }
             }
             _ => (),
         }
@@ -3589,6 +3608,10 @@ impl State {
     }
 
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
+        // Set just before this by process_libinput_event() for touchpads with accel-points.
+        let smoothed = self.niri.touchpad_motion_delta.take();
+        let delta = smoothed.unwrap_or_else(|| event.delta());
+
         let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
         // Any of the early returns here mean that the pointer is not inside the hot corner.
         self.niri.pointer_inside_hot_corner = false;
@@ -3605,7 +3628,7 @@ impl State {
         let pos = pointer.current_location();
 
         // We have an output, so we can compute the new location and focus.
-        let mut new_pos = pos + event.delta();
+        let mut new_pos = pos + delta;
 
         // We received an event for the regular pointer, so show it now.
         self.niri.pointer_visibility = PointerVisibility::Visible;
@@ -3651,7 +3674,7 @@ impl State {
                     self,
                     Some(under.clone()),
                     &RelativeMotionEvent {
-                        delta: event.delta(),
+                        delta,
                         delta_unaccel: event.delta_unaccel(),
                         time: event.time(),
                     },
@@ -3764,7 +3787,7 @@ impl State {
                     self,
                     Some(focus_surface),
                     &RelativeMotionEvent {
-                        delta: event.delta(),
+                        delta,
                         delta_unaccel: event.delta_unaccel(),
                         time: event.time(),
                     },
@@ -3796,7 +3819,7 @@ impl State {
             self,
             under.surface,
             &RelativeMotionEvent {
-                delta: event.delta(),
+                delta,
                 delta_unaccel: event.delta_unaccel(),
                 time: event.time(),
             },
