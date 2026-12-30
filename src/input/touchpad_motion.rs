@@ -17,9 +17,11 @@ const SPEED_REPORTS: usize = 3;
 /// A longer gap than this starts a new movement.
 const NEW_MOVEMENT_US: u64 = 50_000;
 
-/// What libinput's adaptive touchpad profile makes of a millimeter in its unaccelerated deltas:
-/// 1000 dpi, slowed by its constant factors (filter-touchpad.c).
-const UNITS_PER_MM: f64 = 0.9 * 0.2968 * 1000. / 25.4;
+/// The speed the device's flat profile is set to; libinput scales movement by one more than it.
+pub const FLAT_SPEED: f64 = -0.1;
+/// What libinput's flat touchpad profile makes of a millimeter: 1000 dpi, slowed by a constant
+/// (filter-touchpad-flat.c).
+const UNITS_PER_MM: f64 = (1. + FLAT_SPEED) * 0.2968 * 1000. / 25.4;
 
 /// Pointer events per second the curve is worked out for, about what a MacBook's trackpad sends.
 const EVENT_RATE: f64 = 125.;
@@ -55,7 +57,7 @@ pub struct TouchpadMotion {
 }
 
 impl TouchpadMotion {
-    /// Turns a movement in libinput's unaccelerated units into one in logical pixels.
+    /// Turns a movement from libinput's flat profile into one in logical pixels.
     pub fn push(
         &mut self,
         tracking_speed: f64,
@@ -160,6 +162,16 @@ mod tests {
                 (gain - expected).abs() < 0.02,
                 "{tracking_speed} {speed}: {gain}"
             );
+        }
+    }
+
+    #[test]
+    fn a_millimeter_is_a_millimeter() {
+        // Recorded on a MacBook Pro, whose trackpad has 98 units a millimeter: what the flat
+        // profile at FLAT_SPEED made of a movement, and the movement in those units.
+        for (delta, units) in [(5.47, 51.), (5.90, 55.), (6.65, 62.), (5.58, 52.)] {
+            let mm: f64 = delta / UNITS_PER_MM;
+            assert!((mm - units / 98.).abs() < 0.001, "{mm}");
         }
     }
 

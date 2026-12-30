@@ -313,7 +313,8 @@ impl State {
                 let speed = self.niri.config.borrow().input.touchpad.tracking_speed;
                 let is_touchpad = Event::device(event).config_tap_finger_count() > 0;
                 if let Some(speed) = speed.filter(|_| is_touchpad) {
-                    let delta = (event.dx_unaccelerated(), event.dy_unaccelerated());
+                    // Not the unaccelerated ones: those are in the device's own units.
+                    let delta = (event.dx(), event.dy());
                     let time = PointerEventTrait::time_usec(event);
                     self.niri.touchpad_motion_delta =
                         Some(self.niri.touchpad_motion.push(speed.0, delta, time));
@@ -6469,8 +6470,11 @@ pub fn apply_libinput_settings(
         }
 
         if c.tracking_speed.is_some() {
-            // TouchpadMotion does the pointer; this profile gives it movement in known units.
-            let _ = device.config_accel_set_profile(input::AccelProfile::Adaptive);
+            // TouchpadMotion does the pointer; this gives it movement scaled by a known constant,
+            // whatever the touchpad's resolution. At this speed that constant, and with it
+            // scrolling, is the same as the adaptive profile's.
+            let _ = device.config_accel_set_profile(input::AccelProfile::Flat);
+            let _ = device.config_accel_set_speed(touchpad_motion::FLAT_SPEED);
         } else if let Some(accel_profile) = c.accel_profile {
             let _ = device.config_accel_set_profile(accel_profile.into());
         } else if let Some(default) = device.config_accel_default_profile() {
