@@ -14,8 +14,6 @@ use smithay::utils::{Logical, Point};
 const SPEED_REPORTS: usize = 3;
 /// A longer gap than this starts a new movement.
 const NEW_MOVEMENT_US: u64 = 50_000;
-/// The interval assumed for the first report of a movement, the same as libinput's.
-const FIRST_INTERVAL_US: u64 = 7_000;
 
 #[derive(Debug, Default)]
 pub struct TouchpadMotion {
@@ -39,22 +37,25 @@ impl TouchpadMotion {
             .map(|last| time_us.saturating_sub(last))
             .filter(|interval| (1..=NEW_MOVEMENT_US).contains(interval));
         self.last_time = Some(time_us);
-        if interval.is_none() {
+        let factor = if let Some(interval) = interval {
+            if self.reports.len() == SPEED_REPORTS {
+                self.reports.pop_front();
+            }
+            self.reports
+                .push_back((dx.hypot(dy), interval as f64 / 1000.));
+
+            let (distance, time) = self
+                .reports
+                .iter()
+                .fold((0., 0.), |acc, r| (acc.0 + r.0, acc.1 + r.1));
+            accel_factor(curve, distance / time)
+        } else {
+            // There is no speed yet. Start with the curve's lowest gain, as macOS does, so the
+            // shift of a landing finger isn't taken for a flick.
             self.reports.clear();
             self.pending = (0., 0.);
-        }
-
-        if self.reports.len() == SPEED_REPORTS {
-            self.reports.pop_front();
-        }
-        let interval = interval.unwrap_or(FIRST_INTERVAL_US) as f64 / 1000.;
-        self.reports.push_back((dx.hypot(dy), interval));
-
-        let (distance, time) = self
-            .reports
-            .iter()
-            .fold((0., 0.), |acc, r| (acc.0 + r.0, acc.1 + r.1));
-        let factor = accel_factor(curve, distance / time);
+            accel_factor(curve, curve.step.0)
+        };
 
         let half = (dx / 2., dy / 2.);
         let x = half.0 + self.pending.0;
@@ -123,6 +124,7 @@ mod tests {
         motion.push(&curve(), (100., 0.), 1_000_000);
         let out = motion.push(&curve(), (0., 10.), 2_000_000);
         assert_eq!(out.x, 0.);
-        assert!(out.y > 0.);
+        // Half the movement, at the curve's lowest gain.
+        assert!((out.y - 5. * 0.04).abs() < 1e-9, "{out:?}");
     }
 }
