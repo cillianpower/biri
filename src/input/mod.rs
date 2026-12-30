@@ -310,20 +310,13 @@ impl State {
                 self.niri.devices.remove(device);
             }
             InputEvent::PointerMotion { event } => {
-                let config = self.niri.config.borrow();
+                let speed = self.niri.config.borrow().input.touchpad.tracking_speed;
                 let is_touchpad = Event::device(event).config_tap_finger_count() > 0;
-                if let Some(curve) = config
-                    .input
-                    .touchpad
-                    .accel_points
-                    .as_ref()
-                    .filter(|_| is_touchpad)
-                {
-                    // The custom profile has no fallback curve set, so these are device units.
+                if let Some(speed) = speed.filter(|_| is_touchpad) {
                     let delta = (event.dx_unaccelerated(), event.dy_unaccelerated());
                     let time = PointerEventTrait::time_usec(event);
                     self.niri.touchpad_motion_delta =
-                        Some(self.niri.touchpad_motion.push(curve, delta, time));
+                        Some(self.niri.touchpad_motion.push(speed.0, delta, time));
                 }
             }
             _ => (),
@@ -3608,7 +3601,7 @@ impl State {
     }
 
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
-        // Set just before this by process_libinput_event() for touchpads with accel-points.
+        // Set just before this by process_libinput_event() for touchpads with tracking-speed.
         let smoothed = self.niri.touchpad_motion_delta.take();
         let delta = smoothed.unwrap_or_else(|| event.delta());
 
@@ -6436,24 +6429,6 @@ fn bind_allowed_during_screenshot(bind: &Bind, pressed: bool) -> bool {
     }
 }
 
-fn apply_custom_accel(
-    device: &input::Device,
-    motion: &niri_config::input::AccelPoints,
-    scroll: Option<&niri_config::input::AccelPoints>,
-) -> Result<(), input::DeviceConfigError> {
-    let config = input::AccelConfig::new(input::AccelProfile::Custom)
-        .ok_or(input::DeviceConfigError::Unsupported)?;
-    let set = |accel_type, curve: &niri_config::input::AccelPoints| {
-        let points: Vec<f64> = curve.points.iter().map(|p| p.0).collect();
-        config.set_points(accel_type, curve.step.0, &points)
-    };
-    set(input::AccelType::Motion, motion)?;
-    if let Some(scroll) = scroll {
-        set(input::AccelType::Scroll, scroll)?;
-    }
-    device.config_accel_apply(config)
-}
-
 pub fn apply_libinput_settings(
     config: &niri_config::Input,
     device: &mut input::Device,
@@ -6493,10 +6468,9 @@ pub fn apply_libinput_settings(
             let _ = device.config_tap_set_drag_enabled(default);
         }
 
-        if let Some(points) = &c.accel_points {
-            if let Err(err) = apply_custom_accel(device, points, c.scroll_points.as_ref()) {
-                warn!("error applying touchpad accel-points: {err:?}");
-            }
+        if c.tracking_speed.is_some() {
+            // TouchpadMotion does the pointer; this profile gives it movement in known units.
+            let _ = device.config_accel_set_profile(input::AccelProfile::Adaptive);
         } else if let Some(accel_profile) = c.accel_profile {
             let _ = device.config_accel_set_profile(accel_profile.into());
         } else if let Some(default) = device.config_accel_default_profile() {

@@ -269,11 +269,9 @@ A few settings are common between `touchpad`, `mouse`, `trackpoint`, and `trackb
 - `natural-scroll`: if set, inverts the scrolling direction.
 - `accel-speed`: pointer acceleration speed, valid values are from `-1.0` to `1.0` where the default is `0.0`.
 - `accel-profile`: can be `adaptive` (the default) or `flat` (disables pointer acceleration).
-- `accel-points`: <sup>Since: next release</sup> touchpad only; a custom acceleration curve, used instead of `accel-profile` and `accel-speed`.
-Lists 2 to 64 output speeds in logical pixels per millisecond; `step` is the input speed between them, in device units per millisecond.
-See [libinput's documentation](https://wayland.freedesktop.org/libinput/doc/latest/pointer-acceleration.html#the-custom-acceleration-profile).
-For example, `accel-points step=1.0 0 0.04 0.1 0.19`.
-- `scroll-points`: <sup>Since: next release</sup> touchpad only; the same for two-finger scrolling, when `accel-points` is set. Without it, scrolling is not scaled at all.
+- `tracking-speed`: <sup>Since: next release</sup> touchpad only; macOS's pointer acceleration, used instead of `accel-profile` and `accel-speed`.
+Takes the values of macOS's own setting, from `0` to `3`; its default is `0.6875`, and the steps around it are `0.5`, `0.875`, `1` and `1.5`.
+The finger's speed is measured in millimeters, so it feels the same on every touchpad that reports its size. Scrolling is not affected.
 - `scroll-method`: when to generate scroll events instead of pointer motion events, can be `no-scroll`, `two-finger`, `edge`, or `on-button-down`.
   The default and supported methods vary depending on the device type.
 - `scroll-button`: <sup>Since: 0.1.10</sup> the button code used for the `on-button-down` scroll method. You can find it in `libinput debug-events`.

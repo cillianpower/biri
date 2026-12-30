@@ -1667,8 +1667,7 @@ mod tests {
                     accel_profile: Some(
                         Flat,
                     ),
-                    accel_points: None,
-                    scroll_points: None,
+                    tracking_speed: None,
                     scroll_method: Some(
                         TwoFinger,
                     ),
