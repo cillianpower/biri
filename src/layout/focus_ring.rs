@@ -177,7 +177,10 @@ impl FocusRing {
         let rounded_corner_border_width = if is_border {
             // HACK: increase the border width used for the inner rounded corners a tiny bit to
             // reduce background bleed.
-            let extra = if self.thicken_corners && !has_effect {
+            //
+            // Not on a thin line, where it shows: at scale 2 it doubles a line of one pixel around
+            // the corner, with a step where the curve starts.
+            let extra = if self.thicken_corners && !has_effect && width > 1. {
                 0.5
             } else {
                 0.
