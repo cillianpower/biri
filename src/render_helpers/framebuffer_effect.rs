@@ -355,6 +355,11 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             if let Some((blur, options)) = blur {
                 let mut guard = frame.renderer();
                 let renderer = guard.as_mut();
+                crate::render_helpers::stats::add(
+                    "own blur",
+                    blur.pixels() + f64::from(size.w) * f64::from(size.h),
+                    || format!("{size:?}"),
+                );
                 match blur.render(renderer, &framebuffer, options) {
                     Ok(blurred) => inner.intermediate = Some(blurred),
                     Err(err) => {

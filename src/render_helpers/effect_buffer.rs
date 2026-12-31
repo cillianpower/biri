@@ -246,6 +246,10 @@ impl EffectBuffer {
                 .context("error rendering")?
         };
 
+        if let Some(damage) = res.damage {
+            let px = damage.iter().map(|r| f64::from(r.size.w) * f64::from(r.size.h)).sum();
+            crate::render_helpers::stats::add("shared copy", px, || format!("{:?}", self.size));
+        }
         offscreen.states = res.states;
 
         if res.damage.is_some() {
@@ -314,6 +318,7 @@ impl EffectBuffer {
             let blur = self.blur.as_mut().context("blur is missing")?;
             let mut guard = frame.renderer();
             let renderer = guard.as_mut();
+            crate::render_helpers::stats::add("shared blur", blur.pixels(), String::new);
             let blurred = blur
                 .render(renderer, &offscreen.texture, self.blur_options)
                 .context("error rendering blur")?;

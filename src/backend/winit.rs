@@ -374,6 +374,8 @@ impl Winit {
                 }
             }
 
+            let px = damage.iter().map(|r| f64::from(r.size.w) * f64::from(r.size.h)).sum();
+            crate::render_helpers::stats::add("screen", px, String::new);
             self.backend.submit(Some(damage)).unwrap();
 
             let mut presentation_feedbacks = niri.take_presentation_feedbacks(output, &res.states);

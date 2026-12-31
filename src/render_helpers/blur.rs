@@ -103,6 +103,13 @@ impl Blur {
         })
     }
 
+    pub fn pixels(&self) -> f64 {
+        let px = |t: &GlesTexture| f64::from(t.size().w) * f64::from(t.size().h);
+        let all: f64 = self.textures.iter().map(px).sum();
+        all * 2. - self.textures.last().map_or(0., px)
+            - self.textures.first().map_or(0., px)
+    }
+
     pub fn context_id(&self) -> ContextId<GlesTexture> {
         self.renderer_context_id.clone()
     }
