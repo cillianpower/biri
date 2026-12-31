@@ -104,9 +104,48 @@ impl PointerSpot {
     }
 }
 
+/// Whether the pointer is over space that bars have reserved, or within `radius` of it.
+///
+/// `zone` is what they have left of the output.
+pub fn is_near_reserved(
+    pos: Point<f64, Logical>,
+    output_size: Size<f64, Logical>,
+    zone: Rectangle<f64, Logical>,
+    radius: f64,
+) -> bool {
+    let far = zone.loc + zone.size;
+    let sides = [
+        (zone.loc.x, pos.x - zone.loc.x),
+        (zone.loc.y, pos.y - zone.loc.y),
+        (output_size.w - far.x, far.x - pos.x),
+        (output_size.h - far.y, far.y - pos.y),
+    ];
+    // Negative past the edge, over the bar itself.
+    sides
+        .into_iter()
+        .any(|(reserved, distance)| reserved > 0. && distance < radius)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_near_only_the_sides_that_have_a_bar() {
+        let output = Size::from((1000., 800.));
+        let zone = Rectangle::new(Point::from((0., 32.)), Size::from((1000., 768.)));
+        let near = |x, y| is_near_reserved(Point::from((x, y)), output, zone, 64.);
+
+        assert!(near(500., 10.));
+        assert!(near(500., 95.));
+        assert!(!near(500., 96.));
+        // The other edges of the output have nothing on them.
+        assert!(!near(0., 400.));
+        assert!(!near(999., 799.));
+
+        let zone = Rectangle::from_size(output);
+        assert!(!is_near_reserved(Point::from((0., 0.)), output, zone, 64.));
+    }
 
     fn spot(x: f64, y: f64) -> PointerSpot {
         PointerSpot {

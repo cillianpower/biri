@@ -17,8 +17,8 @@ use futures_util::{select_biased, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, Fu
 use niri_config::OutputName;
 use niri_ipc::state::{EventStreamState, EventStreamStatePart as _};
 use niri_ipc::{
-    Action, Event, KeyboardLayouts, OutputConfigChanged, Overview, Reply, Request, Response,
-    Timestamp, WindowLayout, Workspace,
+    Action, Event, KeyboardLayouts, OutputConfigChanged, Overview, PointerNearBar, Reply, Request,
+    Response, Timestamp, WindowLayout, Workspace,
 };
 use smithay::backend::input::InputTime;
 use smithay::desktop::layer_map_for_output;
@@ -50,6 +50,15 @@ pub struct IpcServer {
     pub socket_path: Option<PathBuf>,
     event_streams: Rc<RefCell<Vec<EventStreamSender>>>,
     event_stream_state: Rc<RefCell<EventStreamState>>,
+    pointer_near_bar: Rc<RefCell<PointerNearBarStreams>>,
+}
+
+/// Those who want to know where the pointer is while it is near a bar.
+#[derive(Default)]
+struct PointerNearBarStreams {
+    pointer: Option<PointerNearBar>,
+    /// Each holds only the latest.
+    streams: Vec<Sender<Option<PointerNearBar>>>,
 }
 
 struct ClientCtx {
@@ -58,6 +67,7 @@ struct ClientCtx {
     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
     event_streams: Rc<RefCell<Vec<EventStreamSender>>>,
     event_stream_state: Rc<RefCell<EventStreamState>>,
+    pointer_near_bar: Rc<RefCell<PointerNearBarStreams>>,
 }
 
 struct EventStreamClient {
@@ -111,6 +121,7 @@ impl IpcServer {
             socket_path,
             event_streams: Rc::new(RefCell::new(Vec::new())),
             event_stream_state: Rc::new(RefCell::new(EventStreamState::default())),
+            pointer_near_bar: Default::default(),
         })
     }
 
@@ -174,6 +185,7 @@ fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
         ipc_outputs: state.backend.ipc_outputs(),
         event_streams: ipc_server.event_streams.clone(),
         event_stream_state: ipc_server.event_stream_state.clone(),
+        pointer_near_bar: ipc_server.pointer_near_bar.clone(),
     };
 
     let future = async move {
@@ -209,6 +221,7 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
             .map_err(|err| err.to_string());
         let requested_error = matches!(request, Ok(Request::ReturnError));
         let requested_event_stream = matches!(request, Ok(Request::EventStream));
+        let requested_pointer_stream = matches!(request, Ok(Request::PointerNearBarStream));
 
         let reply = match request {
             Ok(request) => process(&ctx, request).await,
@@ -225,6 +238,27 @@ async fn handle_client(ctx: ClientCtx, stream: Async<'static, UnixStream>) -> an
         serde_json::to_writer(&mut buf, &reply).context("error formatting reply")?;
         buf.push(b'\n');
         write.write_all(&buf).await.context("error writing reply")?;
+
+        if requested_pointer_stream {
+            let (tx, rx) = async_channel::bounded(1);
+
+            {
+                let mut near = ctx.pointer_near_bar.borrow_mut();
+                tx.try_send(near.pointer.clone()).unwrap();
+                near.streams.push(tx);
+            }
+
+            let future = async move {
+                if let Err(err) = handle_pointer_stream_client(rx, Box::new(write)).await {
+                    warn!("error handling IPC pointer stream client: {err:?}");
+                }
+            };
+            if let Err(err) = ctx.scheduler.schedule(future) {
+                warn!("error scheduling IPC pointer stream future: {err:?}");
+            }
+
+            return Ok(());
+        }
 
         if requested_event_stream {
             let (events_tx, events_rx) = async_channel::bounded(EVENT_STREAM_BUFFER_SIZE);
@@ -533,7 +567,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             let output = result.map_err(|_| String::from("error getting active output info"))?;
             Response::FocusedOutput(output)
         }
-        Request::EventStream => Response::Handled,
+        Request::EventStream | Request::PointerNearBarStream => Response::Handled,
         Request::OverviewState => {
             let state = ctx.event_stream_state.borrow();
             let is_open = state.overview.is_open;
@@ -604,6 +638,25 @@ async fn handle_event_stream_client(client: EventStreamClient) -> anyhow::Result
             // Normal client disconnection.
             Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
             res @ Err(_) => res.context("error writing event")?,
+        }
+    }
+
+    Ok(())
+}
+
+async fn handle_pointer_stream_client(
+    positions: Receiver<Option<PointerNearBar>>,
+    mut write: Box<dyn AsyncWrite + Unpin>,
+) -> anyhow::Result<()> {
+    while let Ok(pointer) = positions.recv().await {
+        let mut buf = serde_json::to_vec(&pointer).context("error formatting pointer")?;
+        buf.push(b'\n');
+
+        match write.write_all(&buf).await {
+            Ok(()) => (),
+            // Normal client disconnection.
+            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            res @ Err(_) => res.context("error writing pointer")?,
         }
     }
 
@@ -1156,6 +1209,35 @@ impl State {
         let event = Event::TouchpadToggled { on };
         state.apply(event.clone());
         server.send_event(event);
+    }
+
+    pub fn ipc_refresh_pointer_near_bar(&mut self) {
+        let Some(server) = &self.niri.ipc_server else {
+            return;
+        };
+
+        let mut near = server.pointer_near_bar.borrow_mut();
+        if near.streams.is_empty() {
+            return;
+        }
+
+        let round = |x: f64| (x * 2.).round() / 2.;
+        let pointer = self
+            .niri
+            .pointer_near_bar()
+            .map(|(output, pos)| PointerNearBar {
+                output: output.name(),
+                x: round(pos.x),
+                y: round(pos.y),
+            });
+        if near.pointer == pointer {
+            return;
+        }
+
+        near.pointer = pointer.clone();
+        // In place of one it hasn't read yet.
+        near.streams
+            .retain(|stream| stream.force_send(pointer.clone()).is_ok());
     }
 
     pub fn ipc_config_loaded(&mut self, failed: bool) {

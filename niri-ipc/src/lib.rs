@@ -140,6 +140,19 @@ pub enum Request {
     /// been removed. This can happen if the corresponding [`Event::WorkspacesChanged`] arrives
     /// before the corresponding [`Event::WindowOpenedOrChanged`].
     EventStream,
+    /// Start continuously receiving where the pointer is while it is near a bar.
+    ///
+    /// A bar only hears of the pointer while it is over the bar itself. This lets it show its edge
+    /// as the pointer comes close, as `layout { pointer-light { on; } }` does for windows. There
+    /// is nothing to receive with that off.
+    ///
+    /// The compositor should reply with `Reply::Ok(Response::Handled)`, then send an
+    /// `Option<`[`PointerNearBar`]`>` per line: the current one up-front, then one for every
+    /// change. A client that is slow to read them skips to the latest.
+    ///
+    /// This is a stream of its own, as [`EventStream`][Request::EventStream] clients have no use
+    /// for something that changes this often.
+    PointerNearBarStream,
     /// Respond with an error (for testing error handling).
     ReturnError,
     /// Request information about the overview.
@@ -2038,6 +2051,18 @@ pub enum CastTarget {
         /// ID of the screencasted window.
         id: u64,
     },
+}
+
+/// A pointer that is over the space a bar has reserved for itself, or near it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct PointerNearBar {
+    /// Name of the output the pointer is on.
+    pub output: String,
+    /// Logical X position within the output.
+    pub x: f64,
+    /// Logical Y position within the output.
+    pub y: f64,
 }
 
 /// A compositor event.

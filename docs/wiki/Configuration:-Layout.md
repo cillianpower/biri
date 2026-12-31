@@ -636,6 +636,8 @@ The light follows the focus ring, or the border where that is on instead, at the
 It reaches every window within `radius` of the pointer, focused or not, and goes out while the pointer is hidden, or over a bar or another top or overlay layer surface.
 It comes and goes with the `focus-ring` animation.
 
+A bar can light its own edge the same way: while this is on, the `PointerNearBarStream` [IPC](./IPC.md) request gives the pointer's position while it is over space a bar has reserved, or within `radius` of it.
+
 To leave the focused window's ring room to brighten, set its `max-opacity` below 100.
 
 ```kdl

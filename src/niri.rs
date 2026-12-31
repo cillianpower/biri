@@ -156,6 +156,7 @@ use crate::input::{
 use crate::ipc::server::IpcServer;
 use crate::layer::mapped::LayerSurfaceRenderElement;
 use crate::layer::MappedLayer;
+use crate::layout::pointer_light::is_near_reserved;
 use crate::layout::tile::TileRenderElement;
 use crate::layout::workspace::{Workspace, WorkspaceId};
 use crate::layout::{
@@ -1299,6 +1300,7 @@ impl State {
         self.ipc_refresh_layout();
         self.ipc_refresh_keyboard_layout_index();
         self.ipc_refresh_touchpad();
+        self.ipc_refresh_pointer_near_bar();
 
         // Needs to be called after updating the keyboard focus.
         #[cfg(feature = "dbus")]
@@ -5315,8 +5317,8 @@ impl Niri {
         }
     }
 
-    /// Where the pointer is, if it is over windows or the space between them.
-    fn pointer_on_desktop(&self) -> Option<(Output, Point<f64, Logical>)> {
+    /// Where the pointer is on its output, if it is there to be seen and to act on what is under it.
+    fn visible_pointer(&self) -> Option<(Output, Point<f64, Logical>)> {
         if !self.pointer_visibility.is_visible()
             || self.tablet_cursor_location.is_some()
             || self.is_locked()
@@ -5327,17 +5329,49 @@ impl Niri {
             return None;
         }
 
-        // Bars and panels have edges of their own. The wallpaper is a layer surface too.
-        if let Some(layer) = &self.pointer_contents.layer {
-            if matches!(layer.layer(), Layer::Top | Layer::Overlay) {
-                return None;
-            }
-        }
-
         let output = self.pointer_contents.output.clone()?;
         let output_pos = self.global_space.output_geometry(&output)?.loc;
         let pos = self.seat.get_pointer()?.current_location();
         Some((output, pos - output_pos.to_f64()))
+    }
+
+    /// Whether the pointer is over a bar or a panel. The wallpaper is a layer surface too.
+    fn is_pointer_over_panel(&self) -> bool {
+        self.pointer_contents
+            .layer
+            .as_ref()
+            .is_some_and(|layer| matches!(layer.layer(), Layer::Top | Layer::Overlay))
+    }
+
+    /// Where the pointer is, if it is over windows or the space between them.
+    fn pointer_on_desktop(&self) -> Option<(Output, Point<f64, Logical>)> {
+        // Bars and panels have edges of their own.
+        self.visible_pointer()
+            .filter(|_| !self.is_pointer_over_panel())
+    }
+
+    /// Where the pointer is, if it is over the space a bar has reserved, or near enough to light it.
+    pub fn pointer_near_bar(&self) -> Option<(Output, Point<f64, Logical>)> {
+        let light = self.config.borrow().layout.pointer_light;
+        if !light.on {
+            return None;
+        }
+
+        let (output, pos) = self.visible_pointer()?;
+
+        // Fullscreen windows cover the bars.
+        let mon = self.layout.monitor_for_output(&output)?;
+        if mon.render_above_top_layer() {
+            return None;
+        }
+
+        let zone = layer_map_for_output(&output).non_exclusive_zone().to_f64();
+        // What a bar has opened is over the light.
+        if zone.contains(pos) && self.is_pointer_over_panel() {
+            return None;
+        }
+
+        is_near_reserved(pos, output_size(&output), zone, light.radius).then_some((output, pos))
     }
 
     pub fn advance_animations(&mut self) {
