@@ -1,3 +1,12 @@
+> [!NOTE]
+> **This is a personal fork of [biri](https://github.com/barrulus/biri), which is itself a fork of [niri](https://github.com/niri-wm/niri).**
+>
+> I add features here as I see fit, and I don't expect all of them to be upstreamable to the parent projects.
+> They are on the `mac-mode/*` and `agartha/*` branches; `main` follows biri.
+> Please don't report problems with them to biri or niri.
+>
+> Everything below is biri's own README.
+
 <p align="center"><a href="https://ko-fi.com/barrulus">Support biri development on Ko-fi</a></p>
 
 <h1 align="center"><img alt="biri" width="263" src="resources/biri-logo.png"></h1>
