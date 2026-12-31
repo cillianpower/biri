@@ -5366,22 +5366,26 @@ impl Niri {
                 let mon = self.layout.monitor_for_output(out).unwrap();
                 for (ws, geo) in mon.workspaces_with_render_geo() {
                     let bg_color = ws.render_background().color();
-                    state.xray.workspaces.push((geo, bg_color));
+                    state.xray.workspaces.push((geo, bg_color, ws.id().get()));
                 }
                 state.xray.backdrop_color = state.backdrop_buffer.color();
                 let blur_options = BlurOptions::from(self.config.borrow().blur);
-                for buf in &state.xray.background {
-                    let mut buffer = buf.borrow_mut();
-                    buffer.update_size(size, scale);
-                    buffer.update_blur_options(blur_options);
-                }
-                for buf in &state.xray.backdrop {
+
+                let layer_map = layer_map_for_output(out);
+                let own_backgrounds: Vec<u64> = layer_map
+                    .layers_on(Layer::Background)
+                    .filter_map(|surface| self.mapped_layer_surfaces.get(surface))
+                    .filter(|mapped| !mapped.place_within_backdrop())
+                    .filter_map(|mapped| mapped.workspace_id())
+                    .collect();
+                state.xray.buffers.set_own_backgrounds(&own_backgrounds);
+
+                for buf in state.xray.buffers.iter() {
                     let mut buffer = buf.borrow_mut();
                     buffer.update_size(size, scale);
                     buffer.update_blur_options(blur_options);
                 }
 
-                let layer_map = layer_map_for_output(out);
                 for surface in layer_map.layers_on(Layer::Background) {
                     let Some(mapped) = self.mapped_layer_surfaces.get_mut(surface) else {
                         continue;
@@ -6153,10 +6157,15 @@ impl Niri {
             // transparent fullscreen backdrop, the fullscreen window having or not having xray
             // shouldn't change the visuals. This seems to match the visual intent people have when
             // using a transparent fullscreen backdrop.
-            push_normal_from_layer!(Layer::Background);
-
+            //
             // We don't expect more than one workspace when render_above_top_layer().
-            if let Some((ws, _geo)) = mon.workspaces_with_render_geo().next() {
+            let ws = mon.workspaces_with_render_geo().next().map(|(ws, _geo)| ws);
+            let ns = ws.map(|ws| ws.id().get() as usize);
+            push_normal_from_layer!(Layer::Background, ns, XrayPos::default(), &mut |elem| push(
+                elem.into()
+            ));
+
+            if let Some(ws) = ws {
                 push(ws.render_background().into());
             }
         } else {
@@ -6386,13 +6395,17 @@ impl Niri {
         // Perhaps in the future when offscreen rendering becomes on-demand, this optimization will
         // be possible.
 
-        let mut buffer = xray.background[ctx.target as usize].borrow_mut();
-        {
+        let own_backgrounds = xray.buffers.own_background.iter();
+        let backgrounds = own_backgrounds
+            .map(|(id, buffers)| (Some(*id as usize), buffers))
+            .chain([(None, &xray.buffers.background)]);
+        for (ns, buffers) in backgrounds {
+            let mut buffer = buffers[ctx.target as usize].borrow_mut();
             let elements = buffer.elements();
             elements.clear();
             self.render_layer_normal(
                 ctx.r(),
-                None,
+                ns,
                 &layer_map,
                 Layer::Background,
                 XrayPos::default(),
@@ -6403,7 +6416,7 @@ impl Niri {
             elements.shrink_to_fit();
         }
 
-        let mut buffer = xray.backdrop[ctx.target as usize].borrow_mut();
+        let mut buffer = xray.buffers.backdrop[ctx.target as usize].borrow_mut();
         {
             let elements = buffer.elements();
             elements.clear();
@@ -6528,9 +6541,10 @@ impl Niri {
             // top). No host-centering relocate: geo is the target's own, unshifted.
             let target_layer_map = layer_map_for_output(&target);
             for (ws, geo) in m.workspaces_with_render_geo_at_zoom(bake_zoom) {
+                let ns = Some(ws.id().get() as usize);
                 self.render_layer_normal(
                     ctx.r(),
-                    None,
+                    ns,
                     &target_layer_map,
                     Layer::Bottom,
                     XrayPos::default(),
@@ -6545,7 +6559,7 @@ impl Niri {
                 );
                 self.render_layer_normal(
                     ctx.r(),
-                    None,
+                    ns,
                     &target_layer_map,
                     Layer::Background,
                     XrayPos::default(),
@@ -6684,10 +6698,7 @@ impl Niri {
 
         // Clear the xray elements for all render targets after all rendering that could use them
         // did so.
-        for buf in &xray.background {
-            buf.borrow_mut().elements().clear();
-        }
-        for buf in &xray.backdrop {
+        for buf in xray.buffers.iter() {
             buf.borrow_mut().elements().clear();
         }
     }
@@ -7329,8 +7340,6 @@ impl Niri {
         }
 
         let xray = &self.output_state[output].xray;
-        let xray_bg = xray.background[RenderTarget::Output as usize].borrow();
-        let xray_bd = xray.backdrop[RenderTarget::Output as usize].borrow();
 
         for layer in layer_map_for_output(output).layers() {
             let surface = layer.wl_surface();
@@ -7350,17 +7359,25 @@ impl Niri {
                 // an xray background during its opening animation). But hopefully with the
                 // refactor to draw background effects outside offscreens it won't be a problem.
                 if is_background && !render_element_states.element_was_presented(id.clone()) {
-                    // A layer may be present either in background or backdrop, never in both.
-                    if xray_bg
-                        .render_element_states()
-                        .is_some_and(|s| s.element_was_presented(id.clone()))
-                    {
-                        id = xray_bg.id().clone();
-                    } else if xray_bd
-                        .render_element_states()
-                        .is_some_and(|s| s.element_was_presented(id.clone()))
-                    {
-                        id = xray_bd.id().clone();
+                    // A layer may be present in the backgrounds of several workspaces. Prefer one
+                    // that is itself on screen.
+                    let mut found = None;
+                    for buffer in xray.buffers.for_target(RenderTarget::Output) {
+                        let buffer = buffer.borrow();
+                        if buffer
+                            .render_element_states()
+                            .is_some_and(|s| s.element_was_presented(id.clone()))
+                        {
+                            let presented =
+                                render_element_states.element_was_presented(buffer.id().clone());
+                            found = Some(buffer.id().clone());
+                            if presented {
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(found) = found {
+                        id = found;
                     }
                 }
 

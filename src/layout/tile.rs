@@ -1981,21 +1981,13 @@ impl<W: LayoutElement> Tile<W> {
         // Xray's Screencast buffers are already filled-in, but if not, then we swap in the Output
         // buffers, to avoid an extra render. This is safe since we know there are no blocked
         // surfaces there.
-        let output_idx = RenderTarget::Output as usize;
-        let screencast_idx = RenderTarget::Screencast as usize;
-        let mut screencast_background = None;
-        let mut screencast_backdrop = None;
-        let mut output_background = None;
-        let mut output_backdrop = None;
+        let mut saved_buffers = None;
         if let Some(xray) = &mut xray {
-            screencast_background = Some(Rc::clone(&xray.background[screencast_idx]));
-            screencast_backdrop = Some(Rc::clone(&xray.backdrop[screencast_idx]));
-            output_background = Some(Rc::clone(&xray.background[output_idx]));
-            output_backdrop = Some(Rc::clone(&xray.backdrop[output_idx]));
+            saved_buffers = Some(xray.buffers.clone());
 
             if xray_has_blocked_out_layers {
-                xray.background[output_idx] = screencast_background.clone().unwrap();
-                xray.backdrop[output_idx] = screencast_backdrop.clone().unwrap();
+                xray.buffers
+                    .alias_target(RenderTarget::Output, RenderTarget::Screencast);
 
                 let mut contents = Vec::new();
                 self.render(
@@ -2013,8 +2005,8 @@ impl<W: LayoutElement> Tile<W> {
                 );
                 contents_with_blocked_out_bg = Some(contents);
             } else {
-                xray.background[screencast_idx] = output_background.clone().unwrap();
-                xray.backdrop[screencast_idx] = output_backdrop.clone().unwrap();
+                xray.buffers
+                    .alias_target(RenderTarget::Screencast, RenderTarget::Output);
             }
         }
 
@@ -2035,14 +2027,8 @@ impl<W: LayoutElement> Tile<W> {
         );
 
         // Put everything back to normal.
-        if let Some(xray) = &mut xray {
-            if xray_has_blocked_out_layers {
-                xray.background[output_idx] = output_background.take().unwrap();
-                xray.backdrop[output_idx] = output_backdrop.take().unwrap();
-            } else {
-                xray.background[screencast_idx] = screencast_background.take().unwrap();
-                xray.backdrop[screencast_idx] = screencast_backdrop.take().unwrap();
-            }
+        if let (Some(xray), Some(saved)) = (&mut xray, saved_buffers) {
+            xray.buffers = saved;
         }
 
         RenderSnapshot {

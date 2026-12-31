@@ -1,5 +1,6 @@
 use std::array;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use glam::{Mat3, Vec2};
@@ -21,13 +22,75 @@ use crate::render_helpers::shaders::{mat3_uniform, Shaders};
 use crate::render_helpers::{aux_texture, RenderCtx, RenderTarget};
 use crate::utils::region::TransformedRegion;
 
+/// One effect buffer per render target, to avoid constant rerendering when screencasting.
+pub type TargetBuffers = [Rc<RefCell<EffectBuffer>>; RenderTarget::COUNT];
+
 #[derive(Debug)]
 pub struct Xray {
-    // The buffers are per-render-target to avoid constant rerendering when screencasting.
-    pub background: [Rc<RefCell<EffectBuffer>>; RenderTarget::COUNT],
-    pub backdrop: [Rc<RefCell<EffectBuffer>>; RenderTarget::COUNT],
+    pub buffers: XrayBuffers,
     pub backdrop_color: Color32F,
-    pub workspaces: Vec<(Rectangle<f64, Logical>, Color32F)>,
+    /// Geometry, background color and id of the visible workspaces.
+    pub workspaces: Vec<(Rectangle<f64, Logical>, Color32F, u64)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct XrayBuffers {
+    /// Background layers that every workspace shows.
+    pub background: TargetBuffers,
+    /// Background of the workspaces that have a background layer of their own, by workspace id.
+    pub own_background: HashMap<u64, TargetBuffers>,
+    pub backdrop: TargetBuffers,
+}
+
+impl XrayBuffers {
+    fn new_target_buffers() -> TargetBuffers {
+        array::from_fn(|_| Rc::new(RefCell::new(EffectBuffer::new())))
+    }
+
+    /// Keeps own background buffers for exactly these workspaces.
+    pub fn set_own_backgrounds(&mut self, ids: &[u64]) {
+        self.own_background.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.own_background
+                .entry(*id)
+                .or_insert_with(Self::new_target_buffers);
+        }
+    }
+
+    pub fn background_for(&self, workspace_id: u64) -> &TargetBuffers {
+        self.own_background
+            .get(&workspace_id)
+            .unwrap_or(&self.background)
+    }
+
+    fn all(&self) -> impl Iterator<Item = &TargetBuffers> {
+        [&self.background, &self.backdrop]
+            .into_iter()
+            .chain(self.own_background.values())
+    }
+
+    /// All buffers for all render targets.
+    pub fn iter(&self) -> impl Iterator<Item = &Rc<RefCell<EffectBuffer>>> {
+        self.all().flatten()
+    }
+
+    /// All buffers for one render target.
+    pub fn for_target(
+        &self,
+        target: RenderTarget,
+    ) -> impl Iterator<Item = &Rc<RefCell<EffectBuffer>>> {
+        self.all().map(move |buffers| &buffers[target as usize])
+    }
+
+    /// Makes one render target use the buffers of another.
+    pub fn alias_target(&mut self, target: RenderTarget, source: RenderTarget) {
+        for buffers in [&mut self.background, &mut self.backdrop]
+            .into_iter()
+            .chain(self.own_background.values_mut())
+        {
+            buffers[target as usize] = Rc::clone(&buffers[source as usize]);
+        }
+    }
 }
 
 /// Position for drawing xray background.
@@ -96,8 +159,11 @@ struct XrayAlphaMask {
 impl Xray {
     pub fn new() -> Self {
         Self {
-            background: array::from_fn(|_| Rc::new(RefCell::new(EffectBuffer::new()))),
-            backdrop: array::from_fn(|_| Rc::new(RefCell::new(EffectBuffer::new()))),
+            buffers: XrayBuffers {
+                background: XrayBuffers::new_target_buffers(),
+                own_background: HashMap::new(),
+                backdrop: XrayBuffers::new_target_buffers(),
+            },
             backdrop_color: Color32F::TRANSPARENT,
             workspaces: Vec::new(),
         }
@@ -151,23 +217,34 @@ impl Xray {
             Some((m, mask.surface_tex.clone(), mask.threshold))
         });
 
-        let mut backdrop = self.backdrop[ctx.target as usize].borrow_mut();
+        let mut backdrop = self.buffers.backdrop[ctx.target as usize].borrow_mut();
         let backdrop_geo = Rectangle::from_size(backdrop.logical_size());
         let intersection_with_backdrop = backdrop_geo.intersection(geo_in_backdrop);
 
         let mut skip_backdrop = intersection_with_backdrop.is_none();
 
-        let mut background = self.background[ctx.target as usize].borrow_mut();
-        let prev = background.commit();
-        if background.prepare(ctx.renderer, blur) {
-            if background.commit() != prev {
-                trace!("background damaged");
-            }
-
+        {
             let clip_geo_size = Vec2::new(clip_geo.size.w as f32, clip_geo.size.h as f32);
-            let buf_size = background.logical_size();
 
-            for (ws_geo, bg_color) in &self.workspaces {
+            for (ws_geo, bg_color, ws_id) in &self.workspaces {
+                // Only prepare the backgrounds of workspaces that the element is above.
+                if !ws_geo.contains_rect(geo_in_backdrop)
+                    && ws_geo.intersection(geo_in_backdrop).is_none()
+                {
+                    continue;
+                }
+
+                let buffer = &self.buffers.background_for(*ws_id)[ctx.target as usize];
+                let mut background = buffer.borrow_mut();
+                let prev = background.commit();
+                if !background.prepare(ctx.renderer, blur) {
+                    continue;
+                }
+                if background.commit() != prev {
+                    trace!("background damaged");
+                }
+                let buf_size = background.logical_size();
+
                 // If the background color is opaque, check if the workspace fully covers the
                 // element. In this case, we will skip the backdrop element since it's fully
                 // covered.
@@ -230,7 +307,7 @@ impl Xray {
                         });
 
                 let elem = XrayElement {
-                    buffer: self.background[ctx.target as usize].clone(),
+                    buffer: buffer.clone(),
                     id: background.id().clone(),
                     geometry,
                     src,
@@ -291,7 +368,7 @@ impl Xray {
                 });
 
             let elem = XrayElement {
-                buffer: self.backdrop[ctx.target as usize].clone(),
+                buffer: self.buffers.backdrop[ctx.target as usize].clone(),
                 id: backdrop.id().clone(),
                 geometry: params.geometry,
                 src,
