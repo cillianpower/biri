@@ -153,6 +153,8 @@ impl Shaders {
                     UniformName::new("alpha_mask_enabled", UniformType::_1i),
                     UniformName::new("alpha_threshold", UniformType::_1f),
                     UniformName::new("surface_tex", UniformType::_1i),
+                    UniformName::new("edge_fade", UniformType::_4f),
+                    UniformName::new("edge_rect", UniformType::_4f),
                 ],
             )
             .map_err(|err| {

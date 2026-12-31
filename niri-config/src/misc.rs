@@ -123,6 +123,8 @@ pub struct Overview {
     pub zoom: f64,
     pub backdrop_color: Color,
     pub workspace_shadow: WorkspaceShadow,
+    /// Width of the blur along the screen's edges, in logical pixels; 0 is none.
+    pub edge_blur: f64,
     /// Optional zoom presets for cycling. If None/empty, zoom cycling is disabled.
     pub zoom_presets: Option<Vec<f64>>,
     /// When Some, the consolidated carousel mode is enabled: the overview
@@ -137,6 +139,7 @@ impl Default for Overview {
             zoom: 0.5,
             backdrop_color: DEFAULT_BACKDROP_COLOR,
             workspace_shadow: WorkspaceShadow::default(),
+            edge_blur: 0.,
             zoom_presets: None,
             consolidated_carousel: None,
         }
@@ -170,6 +173,8 @@ pub struct OverviewPart {
     pub backdrop_color: Option<Color>,
     #[knuffel(child)]
     pub workspace_shadow: Option<WorkspaceShadowPart>,
+    #[knuffel(child, unwrap(argument))]
+    pub edge_blur: Option<FloatOrInt<0, 65535>>,
     #[knuffel(child)]
     pub zoom_presets: Option<ZoomPresets>,
     #[knuffel(child)]
@@ -178,7 +183,7 @@ pub struct OverviewPart {
 
 impl MergeWith<OverviewPart> for Overview {
     fn merge_with(&mut self, part: &OverviewPart) {
-        merge!((self, part), zoom, workspace_shadow);
+        merge!((self, part), zoom, workspace_shadow, edge_blur);
         merge_clone!((self, part), backdrop_color);
         if let Some(presets) = &part.zoom_presets {
             self.zoom_presets = Some(presets.0.clone());

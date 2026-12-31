@@ -43,6 +43,19 @@ pub struct FramebufferEffectElement {
     brightness: f32,
     contrast: f32,
     alpha_mask: Option<AlphaMask>,
+    edge_fade: Option<EdgeFade>,
+}
+
+/// Fades the effect in towards the edges of a rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeFade {
+    /// Rectangle whose edges the effect is strongest at, relative to the clip geometry. Outside of
+    /// it there's only the blur, for surfaces there that have a background effect themselves.
+    pub rect: Rectangle<f64, Logical>,
+    /// How far in from the edges the effect reaches.
+    pub width: f64,
+    /// Strength at the edges, from 0 to 1.
+    pub strength: f64,
 }
 
 #[derive(Debug)]
@@ -100,16 +113,40 @@ impl FramebufferEffect {
             brightness,
             contrast,
             alpha_mask,
+            edge_fade: None,
         }
     }
 }
 
 impl FramebufferEffectElement {
+    pub fn with_edge_fade(mut self, fade: EdgeFade) -> Self {
+        self.edge_fade = Some(fade);
+        self
+    }
+
+    /// Winds this effect's blur down as `fade`, which is drawn below, comes in: blurred twice, a bar
+    /// would stand out from what is right beside it. Only for an effect outside of the fade's
+    /// rectangle, like a bar's: anything that opens over the rectangle keeps its blur.
+    pub fn handed_over_to(mut self, fade: &EdgeFade) -> Self {
+        // A bar's foot may turn down a little into the rectangle at its ends.
+        let over = self
+            .geometry
+            .intersection(fade.rect)
+            .map_or(0., |over| over.size.w.min(over.size.h));
+        if over <= fade.width / 2. {
+            self.blur_options = self.blur_options.filter(|_| fade.strength < 1.);
+            if let Some(options) = &mut self.blur_options {
+                options.offset *= 1. - fade.strength;
+            }
+        }
+        self
+    }
+
     fn compute_uniforms(
         &self,
         crop: Rectangle<f64, Logical>,
         transform: Transform,
-    ) -> [Uniform<'static>; 13] {
+    ) -> [Uniform<'static>; 15] {
         let offset = crop.loc - (self.clip_geo.loc - self.geometry.loc);
         let offset = Vec2::new(offset.x as f32, offset.y as f32);
         let crop_size = Vec2::new(crop.size.w as f32, crop.size.h as f32);
@@ -142,6 +179,19 @@ impl FramebufferEffectElement {
             _ => (Mat3::IDENTITY, 0i32, 0.0),
         };
 
+        let (edge_fade, edge_rect) = self.edge_fade.map_or(([0f32; 4], [0f32; 4]), |fade| {
+            let end = fade.rect.loc + fade.rect.size.to_point();
+            (
+                [fade.width as f32, fade.strength as f32, 0., 0.],
+                [
+                    fade.rect.loc.x as f32,
+                    fade.rect.loc.y as f32,
+                    end.x as f32,
+                    end.y as f32,
+                ],
+            )
+        });
+
         [
             Uniform::new("niri_scale", self.scale),
             Uniform::new("geo_size", clip_geo_size),
@@ -156,6 +206,8 @@ impl FramebufferEffectElement {
             Uniform::new("alpha_mask_enabled", alpha_mask_enabled),
             Uniform::new("alpha_threshold", alpha_threshold),
             Uniform::new("surface_tex", ALPHA_MASK_UNIT as i32),
+            Uniform::new("edge_fade", edge_fade),
+            Uniform::new("edge_rect", edge_rect),
         ]
     }
 }

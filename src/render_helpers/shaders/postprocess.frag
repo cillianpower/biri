@@ -9,6 +9,12 @@ uniform int alpha_mask_enabled;
 uniform float alpha_threshold;
 uniform mat3 surface_to_geo;
 
+// Fade from the edges: width of the fade (0 is off), its strength, unused, unused.
+uniform vec4 edge_fade;
+// Rectangle the fade starts from (left, top, right, bottom). Outside of it is what has a background
+// effect of its own, a bar: that gets the plain texture, so that the two meet without a line.
+uniform vec4 edge_rect;
+
 // Sin-less white noise by David Hoskins (MIT License).
 // https://www.shadertoy.com/view/4djSRW
 float hash12(vec2 p) {
@@ -37,6 +43,17 @@ vec4 postprocess(vec4 color) {
         }
     }
 
+    float edge = 1.0;
+    if (edge_fade.x > 0.0) {
+        vec2 pos = (input_to_geo * vec3(v_coords, 1.0)).xy * geo_size;
+        vec4 inside = vec4(pos - edge_rect.xy, edge_rect.zw - pos);
+        if (min(min(inside.x, inside.y), min(inside.z, inside.w)) < 0.0) {
+            return color * edge_fade.y;
+        }
+        vec4 far = smoothstep(0.0, 1.0, inside / edge_fade.x);
+        edge = (1.0 - far.x * far.y * far.z * far.w) * edge_fade.y;
+    }
+
     if (saturation != 1.0) {
         color.rgb = saturate(color.rgb, saturation);
     }
@@ -62,5 +79,5 @@ vec4 postprocess(vec4 color) {
     // Mix bg_color behind the texture (both premultiplied alpha).
     color = color + bg_color * (1.0 - color.a);
 
-    return color;
+    return color * edge;
 }

@@ -392,7 +392,7 @@ impl Xray {
 }
 
 impl XrayElement {
-    fn compute_uniforms(&self) -> [Uniform<'static>; 13] {
+    fn compute_uniforms(&self) -> [Uniform<'static>; 15] {
         let (surface_to_geo, alpha_mask_enabled, alpha_threshold) = match &self.alpha_mask {
             Some(mask) => (mask.surface_to_geo, 1i32, mask.threshold),
             None => (Mat3::IDENTITY, 0i32, 0.0),
@@ -412,6 +412,8 @@ impl XrayElement {
             Uniform::new("alpha_mask_enabled", alpha_mask_enabled),
             Uniform::new("alpha_threshold", alpha_threshold),
             Uniform::new("surface_tex", ALPHA_MASK_UNIT as i32),
+            Uniform::new("edge_fade", [0f32, 0., 0., 0.]),
+            Uniform::new("edge_rect", [0f32, 0., 0., 0.]),
         ]
     }
 }

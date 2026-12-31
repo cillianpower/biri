@@ -764,6 +764,12 @@ mod tests {
     }
 
     #[test]
+    fn parse_overview_edge_blur() {
+        assert_eq!(do_parse("overview { zoom 0.4; }").overview.edge_blur, 0.);
+        assert_eq!(do_parse("overview { edge-blur 48; }").overview.edge_blur, 48.);
+    }
+
+    #[test]
     fn parse_background_effect_ignore_opacity() {
         let parsed = do_parse(
             r#"
@@ -2442,6 +2448,7 @@ mod tests {
                         a: 0.3137255,
                     },
                 },
+                edge_blur: 0.0,
                 zoom_presets: None,
                 consolidated_carousel: None,
             },

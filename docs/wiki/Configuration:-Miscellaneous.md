@@ -286,6 +286,19 @@ Rotating all the way onto a sibling output settles into the "lens": that output'
 
 `activation-zoom` and `expand-zoom`, used by earlier iterations of this feature, have been removed — `reveal-zoom`/`assembled-zoom` replace them with the continuous ramp described above.
 
+#### `edge-blur`
+
+Blur what is near the edges of the screen in the overview, so that windows and workspaces that carry on past them fade out rather than being cut.
+The value is how far in the blur reaches, in logical pixels.
+It comes in with the overview, is strongest where bars and docks end, and looks as set in the `blur` section.
+0, the default, turns it off.
+
+```kdl
+overview {
+    edge-blur 48
+}
+```
+
 ### `xwayland-satellite`
 
 <sup>Since: 25.08</sup>

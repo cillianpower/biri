@@ -168,8 +168,12 @@ use crate::protocols::gamma_control::GammaControlManagerState;
 use crate::protocols::mutter_x11_interop::MutterX11InteropManagerState;
 use crate::protocols::output_management::OutputManagementManagerState;
 use crate::protocols::screencopy::{Screencopy, ScreencopyManagerState};
+use crate::render_helpers::background_effect::{BackgroundEffectElement, RenderParams};
 use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::debug::push_opaque_regions;
+use crate::render_helpers::framebuffer_effect::{
+    EdgeFade, FramebufferEffect, FramebufferEffectElement,
+};
 use crate::render_helpers::global_shader_element::{GlobalPassState, GlobalShaderElement};
 use crate::render_helpers::offscreen::{OffscreenBuffer, OffscreenRenderElement};
 use crate::render_helpers::panel::PanelRenderElement;
@@ -193,6 +197,7 @@ use crate::ui::hotkey_overlay::HotkeyOverlay;
 use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
 use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
+use crate::utils::region::TransformedRegion;
 use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
 use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
 use crate::utils::vblank_throttle::VBlankThrottle;
@@ -871,6 +876,8 @@ pub struct OutputState {
     /// this flag plus deferred consumption is the mirror of the `shader_throttle_timer` deferred
     /// re-borrow pattern used just below in `redraw()`.
     pub panel_redraw_pending: Cell<bool>,
+    /// Blur along the screen's edges in the overview, and how it was last drawn.
+    pub overview_edge: RefCell<(FramebufferEffect, Option<(EdgeFade, niri_config::Blur)>)>,
     /// Click hit-test geometry for the carousel panel stack drawn on this output, refreshed by
     /// the panel-stack block in `render_inner` every frame panels are drawn (nearest/highest-z
     /// panel first, matching draw order and thus hit priority), and cleared whenever panels
@@ -3882,6 +3889,7 @@ impl Niri {
             panel_offscreen: [OffscreenBuffer::default(), OffscreenBuffer::default()],
             panel_elems: RefCell::new(HashMap::new()),
             panel_redraw_pending: Cell::new(false),
+            overview_edge: RefCell::new((FramebufferEffect::new(), None)),
             panel_hits: RefCell::new(Vec::new()),
         };
         let rv = self.output_state.insert(output.clone(), state);
@@ -5602,6 +5610,91 @@ impl Niri {
         self.clear_xray_elements(output);
     }
 
+    /// How far in the overview's edge blur is, if there is any.
+    fn overview_edge_fade(
+        &self,
+        output: &Output,
+        mon: &crate::layout::monitor::Monitor<Mapped>,
+        layer_map: &LayerMap,
+    ) -> Option<EdgeFade> {
+        let progress = mon.overview_progress_value()?.clamp(0., 1.);
+        let config = self.config.borrow();
+        let width = config.overview.edge_blur;
+        if width <= 0.
+            || progress <= 0.
+            || config.blur.off
+            || self.carousel_host_strip_suppressed(output)
+        {
+            return None;
+        }
+        Some(EdgeFade {
+            rect: layer_map.non_exclusive_zone().to_f64(),
+            width,
+            strength: progress,
+        })
+    }
+
+    /// The blur along the screen's edges in the overview: it comes in with the overview, and starts
+    /// where bars and docks end, as those have their own.
+    fn render_overview_edge(
+        &self,
+        output: &Output,
+        state: &OutputState,
+        mon: &crate::layout::monitor::Monitor<Mapped>,
+        layer_map: &LayerMap,
+    ) -> Option<FramebufferEffectElement> {
+        let fade = self.overview_edge_fade(output, mon, layer_map)?;
+        let width = fade.width;
+        let blur = self.config.borrow().blur;
+        let geometry = Rectangle::from_size(output_size(output));
+
+        let mut edge = state.overview_edge.borrow_mut();
+        let (effect, last) = &mut *edge;
+        if *last != Some((fade, blur)) {
+            *last = Some((fade, blur));
+            effect.damage();
+        }
+
+        // Only draw where there is something of it.
+        let size = geometry.size.to_i32_ceil::<i32>();
+        let near = width.ceil() as i32;
+        let zone = layer_map.non_exclusive_zone();
+        let (left, top) = (
+            (zone.loc.x + near).min(size.w),
+            (zone.loc.y + near).min(size.h),
+        );
+        let right = (zone.loc.x + zone.size.w - near).max(left);
+        let bottom = (zone.loc.y + zone.size.h - near).max(top);
+        let rects = vec![
+            Rectangle::from_extremities((0, 0), (size.w, top)),
+            Rectangle::from_extremities((0, bottom), (size.w, size.h)),
+            Rectangle::from_extremities((0, top), (left, bottom)),
+            Rectangle::from_extremities((right, top), (size.w, bottom)),
+        ];
+
+        let params = RenderParams {
+            geometry,
+            subregion: Some(TransformedRegion {
+                rects: Arc::new(rects),
+                scale: Scale::from(1.),
+                offset: Point::default(),
+            }),
+            clip: None,
+            scale: output.current_scale().fractional_scale(),
+        };
+        let elem = effect.render(
+            None,
+            params,
+            Some(BlurOptions::from(blur)),
+            blur.noise as f32,
+            blur.saturation as f32,
+            blur.brightness as f32,
+            blur.contrast as f32,
+            None,
+        );
+        Some(elem.with_edge_fade(fade))
+    }
+
     fn render_inner<R: NiriRenderer>(
         &self,
         mut ctx: RenderCtx<R>,
@@ -6170,7 +6263,21 @@ impl Niri {
             }
         } else {
             push_popups_from_layer!(Layer::Top);
-            push_normal_from_layer!(Layer::Top);
+
+            // The overview's edge blur is under the bars too, and takes over from theirs.
+            let edge = self.overview_edge_fade(output, mon, &layer_map);
+            push_normal_from_layer!(Layer::Top, None, XrayPos::default(), &mut |elem| {
+                let elem = match (elem, &edge) {
+                    (
+                        LayerSurfaceRenderElement::BackgroundEffect(
+                            BackgroundEffectElement::FramebufferEffect(elem),
+                        ),
+                        Some(edge),
+                    ) => BackgroundEffectElement::from(elem.handed_over_to(edge)).into(),
+                    (elem, _) => elem,
+                };
+                push(elem.into())
+            });
 
             self.layout
                 .render_interactive_move_for_output(ctx.r(), output, &mut |elem| push(elem.into()));
@@ -6186,6 +6293,13 @@ impl Niri {
                         }
                     }
                 }};
+            }
+
+            // Over the workspaces, and under what is dragged and the layer-shell surfaces.
+            if !host_strip_suppressed {
+                if let Some(elem) = self.render_overview_edge(output, state, mon, &layer_map) {
+                    push(elem.into());
+                }
             }
 
             // Suppressed while `host_strip_suppressed`: this output's own workspace strip
@@ -9895,6 +10009,7 @@ niri_render_elements! {
         Texture = PrimaryGpuTextureRenderElement,
         // Used for the CPU-rendered panels.
         RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,
+        OverviewEdge = FramebufferEffectElement,
         GlobalShader = GlobalShaderElement,
         ScopedShader = ScopedShaderElement,
         // Consolidated carousel: perspective-tilted cover-flow panel.
