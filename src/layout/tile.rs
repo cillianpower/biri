@@ -11,6 +11,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
 use super::focus_ring::{FocusRing, FocusRingRenderElement};
 use super::opening_window::{OpenAnimation, OpeningWindowRenderElement};
+use super::pointer_light::PointerSpot;
 use super::shadow::Shadow;
 use super::{
     HitType, LayoutElement, LayoutElementRenderElement, LayoutElementRenderSnapshot, Options,
@@ -41,13 +42,18 @@ use crate::utils::{
 };
 
 #[derive(Debug, Default)]
-struct FocusTransition {
+pub(super) struct FocusTransition {
     target: Option<bool>,
     animation: Option<Animation>,
 }
 
 impl FocusTransition {
-    fn set_target(&mut self, target: bool, clock: &Clock, config: niri_config::Animation) {
+    pub(super) fn set_target(
+        &mut self,
+        target: bool,
+        clock: &Clock,
+        config: niri_config::Animation,
+    ) {
         if config.off {
             self.target = Some(target);
             self.animation = None;
@@ -70,20 +76,20 @@ impl FocusTransition {
         self.target = Some(target);
     }
 
-    fn value(&self) -> f64 {
+    pub(super) fn value(&self) -> f64 {
         self.animation
             .as_ref()
             .map(Animation::clamped_value)
             .unwrap_or(f64::from(self.target.unwrap_or(false) as u8))
     }
 
-    fn advance(&mut self) {
+    pub(super) fn advance(&mut self) {
         if self.animation.as_ref().is_some_and(Animation::is_done) {
             self.animation = None;
         }
     }
 
-    fn is_ongoing(&self) -> bool {
+    pub(super) fn is_ongoing(&self) -> bool {
         self.animation.is_some()
     }
 
@@ -158,6 +164,10 @@ pub struct Tile<W: LayoutElement> {
 
     /// The focus ring around the window.
     focus_ring: FocusRing,
+
+    /// What the pointer lights of the border or focus ring, drawn over it.
+    pointer_ring: FocusRing,
+    pointer_ring_lit: bool,
 
     /// The shadow around the window.
     shadow: Shadow,
@@ -328,6 +338,8 @@ impl<W: LayoutElement> Tile<W> {
             drag_physics_time: Duration::ZERO,
             drag_physics_buffer: OffscreenBuffer::default(),
             border: FocusRing::new(border_config.into()),
+            pointer_ring: FocusRing::new(focus_ring_config.clone()),
+            pointer_ring_lit: false,
             focus_ring: FocusRing::new(focus_ring_config),
             shadow: Shadow::new(shadow_config),
             sizing_mode,
@@ -409,6 +421,7 @@ impl<W: LayoutElement> Tile<W> {
     pub fn update_shaders(&mut self) {
         self.border.update_shaders();
         self.focus_ring.update_shaders();
+        self.pointer_ring.update_shaders();
         self.shadow.update_shaders();
     }
 
@@ -721,7 +734,12 @@ impl<W: LayoutElement> Tile<W> {
                 .is_some_and(|anim| anim.is_between_workspaces)
     }
 
-    pub fn update_render_elements(&mut self, is_active: bool, view_rect: Rectangle<f64, Logical>) {
+    pub fn update_render_elements(
+        &mut self,
+        is_active: bool,
+        view_rect: Rectangle<f64, Logical>,
+        spot: Option<PointerSpot>,
+    ) {
         let time = if self.clock.should_complete_instantly() {
             Duration::ZERO
         } else {
@@ -821,7 +839,89 @@ impl<W: LayoutElement> Tile<W> {
                 * (1. - expanded_progress as f32),
         );
 
+        self.update_pointer_ring(is_active, view_rect, spot);
+
         self.fullscreen_backdrop.resize(animated_tile_size);
+    }
+
+    /// Lights the border, or the focus ring's place around the window, near the pointer.
+    ///
+    /// The spot is in the view's coordinates.
+    fn update_pointer_ring(
+        &mut self,
+        is_active: bool,
+        view_rect: Rectangle<f64, Logical>,
+        spot: Option<PointerSpot>,
+    ) {
+        self.pointer_ring_lit = false;
+
+        let light = self.options.layout.pointer_light;
+        let expanded_progress = self.expanded_progress() as f32;
+        let Some(spot) = spot.filter(|_| light.on && expanded_progress < 1.) else {
+            return;
+        };
+
+        let border_width = self.visual_border_width();
+        let source = if border_width.is_some() {
+            &self.border
+        } else {
+            &self.focus_ring
+        };
+        if source.is_off() {
+            return;
+        }
+
+        let inset = border_width.unwrap_or(0.);
+        let mut size = self.animated_tile_size();
+        size.w -= inset * 2.;
+        size.h -= inset * 2.;
+
+        let mut spot = spot;
+        spot.pos += view_rect.loc - Point::from((inset, inset));
+        if !spot.reaches_outline(Rectangle::from_size(size)) {
+            return;
+        }
+
+        // Selection persists on inactive outputs, the ring is only bright on the active one.
+        let focus = if is_active || self.focus_ring_transition.is_fading_out() {
+            self.focus_ring_transition
+                .target
+                .map_or(1., |_| self.focus_ring_transition.value())
+        } else {
+            0.
+        };
+        let opacity = light.inactive_opacity + (light.opacity - light.inactive_opacity) * focus;
+        let alpha = (opacity / 100. * spot.presence) as f32 * (1. - expanded_progress);
+
+        let config = source.config();
+        let width = config.width;
+        self.pointer_ring.update_config(niri_config::FocusRing {
+            off: false,
+            width,
+            active_color: config.active_color,
+            urgent_color: config.urgent_color,
+            active_gradient: config.active_gradient,
+            urgent_gradient: config.urgent_gradient,
+            ..Default::default()
+        });
+
+        let radius = self
+            .window
+            .geometry_corner_radius()
+            .expanded_by(width as f32)
+            .scaled_by(1. - expanded_progress);
+        self.pointer_ring.update_render_elements(
+            size,
+            true,
+            true,
+            self.window.is_urgent(),
+            Rectangle::new(view_rect.loc - Point::from((inset, inset)), view_rect.size),
+            radius,
+            self.scale,
+            alpha,
+        );
+        self.pointer_ring.show_near_pointer(spot);
+        self.pointer_ring_lit = alpha > 0.;
     }
 
     pub fn scale(&self) -> f64 {
@@ -1392,6 +1492,16 @@ impl<W: LayoutElement> Tile<W> {
         above: bool,
         push: &mut dyn FnMut(TileRenderElement<R>),
     ) {
+        // Over both the border and the focus ring.
+        if self.pointer_ring_lit && !above {
+            let inset = self.visual_border_width().unwrap_or(0.);
+            self.pointer_ring.render(
+                renderer,
+                location + Point::from((inset, inset)),
+                &mut |elem| push(elem.into()),
+            );
+        }
+
         if let Some(width) = self
             .visual_border_width()
             .filter(|_| self.border.draws_above_window() == above)

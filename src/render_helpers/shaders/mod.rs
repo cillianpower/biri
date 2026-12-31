@@ -686,6 +686,7 @@ fn compile_decoration_program(
             UniformName::new("outer_radius", UniformType::_4f),
             UniformName::new("border_width", UniformType::_1f),
             UniformName::new("rainbow_ripple", UniformType::_4f),
+            UniformName::new("pointer_light", UniformType::_3f),
             UniformName::new("ring_width", UniformType::_1f),
             UniformName::new("ring_draw_inside", UniformType::_1f),
             UniformName::new("emission_threshold", UniformType::_1f),

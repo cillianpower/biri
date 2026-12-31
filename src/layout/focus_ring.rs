@@ -6,6 +6,7 @@ use niri_config::{CornerRadius, Gradient, GradientRelativeTo};
 use smithay::backend::renderer::element::{Element as _, Kind};
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
+use super::pointer_light::PointerSpot;
 use crate::niri_render_elements;
 use crate::render_helpers::border::BorderRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
@@ -27,6 +28,8 @@ pub struct FocusRing {
     custom_key: Option<u64>,
     custom_shader_available: Cell<bool>,
     light: RefCell<crate::render_helpers::decoration_light::DecorationLight>,
+    /// When only what is near the pointer shows, the pieces it reaches.
+    lit: Option<[bool; 8]>,
 }
 
 niri_render_elements! {
@@ -53,6 +56,7 @@ impl FocusRing {
             custom_key: None,
             custom_shader_available: Cell::new(true),
             light: RefCell::new(Default::default()),
+            lit: None,
         }
     }
 
@@ -309,6 +313,26 @@ impl FocusRing {
         }
     }
 
+    /// Shows only what is near the pointer, given in coordinates relative to the window. To be called
+    /// after every update_render_elements(), for a ring made with is_border.
+    pub fn show_near_pointer(&mut self, spot: PointerSpot) {
+        let mut lit = [false; 8];
+        let width = -self.locations[0].y;
+        let pos = spot.pos + Point::from((width, width));
+        let light = [pos.x as f32, pos.y as f32, spot.radius as f32];
+
+        for (i, border) in self.borders.iter_mut().enumerate() {
+            let size = self.sizes[i];
+            lit[i] = size.w > 0. && size.h > 0. && spot.reaches(self.locations[i], size);
+            // Out of reach nothing is drawn, and so nothing needs to be damaged.
+            if lit[i] {
+                border.set_pointer_light(light);
+            }
+        }
+
+        self.lit = Some(lit);
+    }
+
     fn light_config(&self) -> Option<niri_config::decoration_shader::DecorationLight> {
         self.config
             .shader
@@ -403,6 +427,18 @@ impl FocusRing {
         }
         let has_border_shader = BorderRenderElement::has_shader(renderer);
 
+        if let Some(lit) = self.lit {
+            // Without the shader there is no fading out along the ring.
+            if has_border_shader {
+                for ((border, loc), lit) in zip(zip(&self.borders, self.locations), lit) {
+                    if lit {
+                        push(border.clone().with_location(location + loc).into());
+                    }
+                }
+            }
+            return;
+        }
+
         let mut push = |buffer, border: &BorderRenderElement, location: Point<f64, Logical>| {
             let elem = if self.use_border_shader && has_border_shader {
                 border.clone().with_location(location).into()
@@ -455,6 +491,50 @@ impl FocusRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_light_only_touches_the_pieces_it_reaches() {
+        let mut ring = FocusRing::new(niri_config::FocusRing {
+            width: 1.,
+            ..Default::default()
+        });
+        let light = |ring: &mut FocusRing, x: f64, y: f64| {
+            ring.update_render_elements(
+                (1000., 800.).into(),
+                true,
+                true,
+                false,
+                Rectangle::from_size((1920., 1080.).into()),
+                CornerRadius::default(),
+                2.,
+                1.,
+            );
+            ring.show_near_pointer(PointerSpot {
+                pos: (x, y).into(),
+                radius: 180.,
+                presence: 1.,
+            });
+            let commits = ring.borders.each_ref().map(|b| b.current_commit());
+            (ring.lit.unwrap(), commits)
+        };
+
+        // Top, bottom, left, right, then the corners clockwise from the top left.
+        let (lit, before) = light(&mut ring, 950., 400.);
+        assert_eq!(lit, [false, false, false, true, false, false, false, false]);
+
+        // Moving along the right edge damages it alone.
+        let (_, after) = light(&mut ring, 950., 410.);
+        for i in 0..8 {
+            assert_eq!(before[i] == after[i], i != 3, "piece {i}");
+        }
+
+        // A pointer that stays where it is damages nothing.
+        let (_, still) = light(&mut ring, 950., 410.);
+        assert_eq!(after, still);
+
+        let (lit, _) = light(&mut ring, 990., 10.);
+        assert_eq!(lit, [true, false, false, true, false, true, false, false]);
+    }
 
     #[test]
     fn rainbow_ripple_state_and_damage() {

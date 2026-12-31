@@ -13,6 +13,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Serial, Size};
 use super::axis::AxisMap;
 use super::closing_window::{ClosingWindow, ClosingWindowRenderElement};
 use super::monitor::InsertPosition;
+use super::pointer_light::PointerSpot;
 use super::tab_indicator::{TabIndicator, TabIndicatorRenderElement, TabInfo};
 use super::tile::{Tile, TileRenderElement, TileRenderSnapshot};
 use super::workspace::{InteractiveResize, ResolvedSize};
@@ -482,7 +483,12 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             || !self.closing_windows.is_empty()
     }
 
-    pub fn update_render_elements(&mut self, is_active: bool, layer: RenderLayer) {
+    pub fn update_render_elements(
+        &mut self,
+        is_active: bool,
+        layer: RenderLayer,
+        spot: Option<PointerSpot>,
+    ) {
         let view_main_offset = main_space_vec(self.view_main_pos());
         let view_size = self.view_size;
         let active_idx = self.active_column_idx;
@@ -496,7 +502,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             let column_offset = main_space_vec(column_main);
             let column_pos = view_main_offset - column_offset - col.render_offset();
             let view_rect = Rectangle::new(column_pos, view_size);
-            col.update_render_elements(is_active, view_rect);
+            col.update_render_elements(is_active, view_rect, spot);
         }
     }
 
@@ -4430,7 +4436,12 @@ impl<W: LayoutElement> Column<W> {
                 .any(|tile| tile.is_moving_between_workspaces())
     }
 
-    pub fn update_render_elements(&mut self, is_active: bool, view_rect: Rectangle<f64, Logical>) {
+    pub fn update_render_elements(
+        &mut self,
+        is_active: bool,
+        view_rect: Rectangle<f64, Logical>,
+        spot: Option<PointerSpot>,
+    ) {
         let active_idx = self.active_tile_idx;
         let axis = self.axis();
         for (tile_idx, (tile, tile_off)) in self.tiles_mut().enumerate() {
@@ -4438,7 +4449,7 @@ impl<W: LayoutElement> Column<W> {
 
             let mut tile_view_rect = view_rect;
             tile_view_rect.loc -= tile_off + tile.render_offset();
-            tile.update_render_elements(is_active, axis.rect_out(tile_view_rect));
+            tile.update_render_elements(is_active, axis.rect_out(tile_view_rect), spot);
         }
 
         let config = self.tab_indicator.config();

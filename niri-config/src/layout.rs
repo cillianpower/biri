@@ -2,7 +2,8 @@ use knuffel::errors::DecodeError;
 use niri_ipc::{ColumnDisplay, SizeChange};
 
 use crate::appearance::{
-    Border, FocusRing, InsertHint, Shadow, TabIndicator, DEFAULT_BACKGROUND_COLOR,
+    Border, FocusRing, InsertHint, PointerLight, PointerLightPart, Shadow, TabIndicator,
+    DEFAULT_BACKGROUND_COLOR,
 };
 use crate::utils::{expect_only_children, Flag, MergeWith};
 use crate::{BorderRule, Color, FloatOrInt, InsertHintPart, ShadowRule, TabIndicatorPart};
@@ -11,6 +12,7 @@ use crate::{BorderRule, Color, FloatOrInt, InsertHintPart, ShadowRule, TabIndica
 pub struct Layout {
     pub focus_ring: FocusRing,
     pub border: Border,
+    pub pointer_light: PointerLight,
     pub shadow: Shadow,
     pub tab_indicator: TabIndicator,
     pub insert_hint: InsertHint,
@@ -33,6 +35,7 @@ impl Default for Layout {
         Self {
             focus_ring: FocusRing::default(),
             border: Border::default(),
+            pointer_light: PointerLight::default(),
             shadow: Shadow::default(),
             tab_indicator: TabIndicator::default(),
             insert_hint: InsertHint::default(),
@@ -66,6 +69,7 @@ impl MergeWith<LayoutPart> for Layout {
             (self, part),
             focus_ring,
             border,
+            pointer_light,
             shadow,
             tab_indicator,
             insert_hint,
@@ -106,6 +110,8 @@ pub struct LayoutPart {
     pub focus_ring: Option<BorderRule>,
     #[knuffel(child)]
     pub border: Option<BorderRule>,
+    #[knuffel(child)]
+    pub pointer_light: Option<PointerLightPart>,
     #[knuffel(child)]
     pub shadow: Option<ShadowRule>,
     #[knuffel(child)]

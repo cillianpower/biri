@@ -764,6 +764,20 @@ mod tests {
     }
 
     #[test]
+    fn parse_pointer_light() {
+        let light = do_parse("layout { gaps 8; }").layout.pointer_light;
+        assert!(!light.on);
+        assert_eq!((light.radius, light.opacity), (180., 100.));
+
+        let light = do_parse("layout { pointer-light { on; radius 90; inactive-opacity 25; }; }")
+            .layout
+            .pointer_light;
+        assert!(light.on);
+        assert_eq!((light.radius, light.inactive_opacity), (90., 25.));
+        assert!(Config::parse_mem("layout { pointer-light { radius 0; }; }").is_err());
+    }
+
+    #[test]
     fn parse_overview_edge_blur() {
         assert_eq!(do_parse("overview { zoom 0.4; }").overview.edge_blur, 0.);
         assert_eq!(do_parse("overview { edge-blur 48; }").overview.edge_blur, 48.);
@@ -2041,6 +2055,12 @@ mod tests {
                     rainbow_ripple: None,
                     shader: None,
                     max_opacity: 100.0,
+                },
+                pointer_light: PointerLight {
+                    on: false,
+                    radius: 180.0,
+                    opacity: 100.0,
+                    inactive_opacity: 40.0,
                 },
                 shadow: Shadow {
                     on: false,

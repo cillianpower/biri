@@ -5315,8 +5315,36 @@ impl Niri {
         }
     }
 
+    /// Where the pointer is, if it is over windows or the space between them.
+    fn pointer_on_desktop(&self) -> Option<(Output, Point<f64, Logical>)> {
+        if !self.pointer_visibility.is_visible()
+            || self.tablet_cursor_location.is_some()
+            || self.is_locked()
+            || self.exit_confirm_dialog.is_open()
+            || self.screenshot_ui.is_open()
+            || self.window_mru_ui.is_open()
+        {
+            return None;
+        }
+
+        // Bars and panels have edges of their own. The wallpaper is a layer surface too.
+        if let Some(layer) = &self.pointer_contents.layer {
+            if matches!(layer.layer(), Layer::Top | Layer::Overlay) {
+                return None;
+            }
+        }
+
+        let output = self.pointer_contents.output.clone()?;
+        let output_pos = self.global_space.output_geometry(&output)?.loc;
+        let pos = self.seat.get_pointer()?.current_location();
+        Some((output, pos - output_pos.to_f64()))
+    }
+
     pub fn advance_animations(&mut self) {
         let _span = tracy_client::span!("Niri::advance_animations");
+
+        let at = self.pointer_on_desktop();
+        self.layout.set_pointer_light(at);
 
         self.layout.advance_animations();
         self.config_error_notification.advance_animations();

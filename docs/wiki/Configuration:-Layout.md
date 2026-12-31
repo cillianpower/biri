@@ -53,6 +53,13 @@ layout {
         // urgent-gradient from="#800" to="#a33" angle=45
     }
 
+    pointer-light {
+        // on
+        radius 180
+        opacity 100
+        inactive-opacity 40
+    }
+
     shadow {
         off
         // on
@@ -616,6 +623,40 @@ For example, `active-gradient from="#f00f" to="#0f05" angle=45 in="oklch longer 
 layout {
     border {
         active-gradient from="#f00f" to="#0f05" angle=45 in="oklch longer hue"
+    }
+}
+```
+
+### `pointer-light`
+
+Lights the borders of the windows near the pointer, brightest where they are closest to it.
+It shows where windows end before you click, and the focused window's border gets brighter around the pointer.
+
+The light follows the focus ring, or the border where that is on instead, at the same width and in its active color.
+It reaches every window within `radius` of the pointer, focused or not, and goes out while the pointer is hidden, or over a bar or another top or overlay layer surface.
+It comes and goes with the `focus-ring` animation.
+
+To leave the focused window's ring room to brighten, set its `max-opacity` below 100.
+
+```kdl
+layout {
+    focus-ring {
+        width 1
+        active-color "#ffffff"
+        max-opacity 40
+    }
+
+    pointer-light {
+        // off
+        on
+
+        // How far from the pointer it reaches, in logical pixels.
+        radius 180
+
+        // How opaque the border gets under the pointer, in percent:
+        // the focused window's, and the others'.
+        opacity 100
+        inactive-opacity 40
     }
 }
 ```

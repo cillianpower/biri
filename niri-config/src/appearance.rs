@@ -287,6 +287,54 @@ impl Default for FocusRing {
     }
 }
 
+/// The pointer lights the borders of the windows near it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointerLight {
+    pub on: bool,
+    /// How far from the pointer it reaches, in logical pixels.
+    pub radius: f64,
+    /// How opaque the focused window's border gets under the pointer, as a percentage (0-100).
+    pub opacity: f64,
+    /// The same for the other windows.
+    pub inactive_opacity: f64,
+}
+
+impl Default for PointerLight {
+    fn default() -> Self {
+        Self {
+            on: false,
+            radius: 180.,
+            opacity: 100.,
+            inactive_opacity: 40.,
+        }
+    }
+}
+
+#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+pub struct PointerLightPart {
+    #[knuffel(child)]
+    pub off: bool,
+    #[knuffel(child)]
+    pub on: bool,
+    #[knuffel(child, unwrap(argument))]
+    pub radius: Option<FloatOrInt<1, 65535>>,
+    #[knuffel(child, unwrap(argument))]
+    pub opacity: Option<FloatOrInt<0, 100>>,
+    #[knuffel(child, unwrap(argument))]
+    pub inactive_opacity: Option<FloatOrInt<0, 100>>,
+}
+
+impl MergeWith<PointerLightPart> for PointerLight {
+    fn merge_with(&mut self, part: &PointerLightPart) {
+        self.on |= part.on;
+        if part.off {
+            self.on = false;
+        }
+
+        merge!((self, part), radius, opacity, inactive_opacity);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Border {
     pub off: bool,

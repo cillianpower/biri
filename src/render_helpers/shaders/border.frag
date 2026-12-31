@@ -24,6 +24,8 @@ uniform vec4 outer_radius;
 uniform float border_width;
 // Phase, strength, brightness, nominal width. Width zero selects the static path.
 uniform vec4 rainbow_ripple;
+// The pointer in the geometry's coordinates, and how far from it this shows. Zero shows all of it.
+uniform vec3 pointer_light;
 
 vec4 premul_rect(vec4 color) {
     color.rgb *= color.a;
@@ -287,6 +289,11 @@ void main() {
     }
 
 #endif
+
+    if (pointer_light.z > 0.0) {
+        vec2 coords = (input_to_geo * vec3(niri_v_coords, 1.0)).xy;
+        color *= 1.0 - smoothstep(0.0, pointer_light.z, distance(coords, pointer_light.xy));
+    }
 
     color = color * niri_alpha;
     if (emission_threshold >= 0.0) {

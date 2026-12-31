@@ -29,6 +29,7 @@ pub struct BorderRenderElement {
     inner: ShaderRenderElement,
     params: Parameters,
     rainbow_ripple: [f32; 4],
+    pointer_light: [f32; 3],
     shader_time: f32,
     ring_width: f32,
     draw_inside: bool,
@@ -69,6 +70,7 @@ impl BorderRenderElement {
         let mut rv = Self {
             inner,
             rainbow_ripple: [0.; 4],
+            pointer_light: [0.; 3],
             shader_time: 0.,
             ring_width: 0.,
             draw_inside: false,
@@ -96,6 +98,7 @@ impl BorderRenderElement {
         Self {
             inner,
             rainbow_ripple: [0.; 4],
+            pointer_light: [0.; 3],
             shader_time: 0.,
             ring_width: 0.,
             draw_inside: false,
@@ -159,6 +162,15 @@ impl BorderRenderElement {
     pub fn set_rainbow_ripple(&mut self, effect: [f32; 4]) {
         if self.rainbow_ripple != effect {
             self.rainbow_ripple = effect;
+            self.update_inner();
+        }
+    }
+
+    /// Shows only what is near the pointer: its position in the geometry's coordinates, and how far
+    /// that reaches (zero shows all of it).
+    pub fn set_pointer_light(&mut self, light: [f32; 3]) {
+        if self.pointer_light != light {
+            self.pointer_light = light;
             self.update_inner();
         }
     }
@@ -253,6 +265,7 @@ impl BorderRenderElement {
                 Uniform::new("outer_radius", <[f32; 4]>::from(corner_radius)),
                 Uniform::new("border_width", border_width),
                 Uniform::new("rainbow_ripple", self.rainbow_ripple),
+                Uniform::new("pointer_light", self.pointer_light),
                 Uniform::new("niri_time", self.shader_time),
                 Uniform::new(
                     "ring_draw_inside",

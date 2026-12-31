@@ -14,6 +14,7 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 use super::axis::AxisMap;
 use super::floating::{FloatingSpace, FloatingSpaceRenderElement};
 use super::insert_hint_element::{InsertHintElement, InsertHintRenderElement};
+use super::pointer_light::PointerSpot;
 use super::scrolling::{Column, ColumnWidth};
 use super::tile::Tile;
 use super::workspace::{
@@ -1836,7 +1837,7 @@ impl<W: LayoutElement> Monitor<W> {
         })
     }
 
-    pub fn update_render_elements(&mut self, is_active: bool) {
+    pub fn update_render_elements(&mut self, is_active: bool, spot: Option<PointerSpot>) {
         let mut insert_hint_ws_geo = None;
         let insert_hint_ws_id = self
             .insert_hint
@@ -1844,17 +1845,27 @@ impl<W: LayoutElement> Monitor<W> {
             .and_then(|hint| hint.workspace.existing_id());
 
         let workspace_is_active = is_active && !self.sticky_is_active();
-        for ws in &mut self.workspaces {
-            ws.update_render_elements(workspace_is_active, RenderLayer::MovingBetweenWorkspaces);
+        let zoom = self.overview_zoom();
+        let geo = self.workspaces_render_geo();
+        for (ws, geo) in zip(&mut self.workspaces, geo) {
+            ws.update_render_elements(
+                workspace_is_active,
+                RenderLayer::MovingBetweenWorkspaces,
+                spot.map(|spot| spot.within(geo.loc, zoom)),
+            );
         }
 
         let sticky_active = is_active && self.active_space == ActiveSpace::Sticky;
         let view_rect = Rectangle::from_size(self.view_size);
         self.sticky
-            .update_render_elements(sticky_active, view_rect, RenderLayer::Normal);
+            .update_render_elements(sticky_active, view_rect, RenderLayer::Normal, spot);
 
         for (ws, geo) in self.workspaces_with_render_geo_mut(true) {
-            ws.update_render_elements(workspace_is_active, RenderLayer::Normal);
+            ws.update_render_elements(
+                workspace_is_active,
+                RenderLayer::Normal,
+                spot.map(|spot| spot.within(geo.loc, zoom)),
+            );
 
             if Some(ws.id()) == insert_hint_ws_id {
                 insert_hint_ws_geo = Some(geo);

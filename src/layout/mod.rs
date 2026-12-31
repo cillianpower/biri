@@ -55,6 +55,7 @@ use workspace::{WorkspaceAddWindowTarget, WorkspaceId};
 
 pub use self::monitor::MonitorRenderElement;
 use self::monitor::{Monitor, WorkspaceSwitch};
+use self::pointer_light::PointerLight;
 use self::workspace::{OutputId, Workspace};
 use crate::animation::{Animation, Clock};
 use crate::input::swipe_tracker::SwipeTracker;
@@ -84,6 +85,7 @@ pub mod focus_ring;
 pub mod insert_hint_element;
 pub mod monitor;
 pub mod opening_window;
+pub mod pointer_light;
 pub mod scrolling;
 pub mod shadow;
 pub mod tab_indicator;
@@ -383,6 +385,8 @@ pub struct Layout<W: LayoutElement> {
     overview_open: bool,
     /// The overview zoom progress.
     overview_progress: Option<OverviewProgress>,
+    /// The pointer's light on the borders of the windows near it.
+    pointer_light: PointerLight,
     /// Settled target rotation for the consolidated carousel, in ring-position
     /// units (see `carousel::ring_positions`): 0.0 = centered on the host
     /// (active) output. Initialized to 0.
@@ -801,6 +805,7 @@ impl<W: LayoutElement> Layout<W> {
             update_render_elements_time: Duration::ZERO,
             overview_open: false,
             overview_progress: None,
+            pointer_light: PointerLight::default(),
             carousel_rotation: 0.,
             carousel_rotation_anim: None,
             carousel_pullback: None,
@@ -836,6 +841,7 @@ impl<W: LayoutElement> Layout<W> {
             update_render_elements_time: Duration::ZERO,
             overview_open: false,
             overview_progress: None,
+            pointer_light: PointerLight::default(),
             carousel_rotation: 0.,
             carousel_rotation_anim: None,
             carousel_pullback: None,
@@ -3864,6 +3870,8 @@ impl<W: LayoutElement> Layout<W> {
     pub fn advance_animations(&mut self) {
         let _span = tracy_client::span!("Layout::advance_animations");
 
+        self.pointer_light.advance();
+
         let mut dnd_scroll = None;
         let mut is_dnd = false;
         if let Some(dnd) = &self.dnd {
@@ -4084,6 +4092,10 @@ impl<W: LayoutElement> Layout<W> {
             return true;
         }
 
+        if self.pointer_light.is_animating_on(output) {
+            return true;
+        }
+
         for mon in self.monitors() {
             if output.is_some_and(|output| mon.output != *output) {
                 continue;
@@ -4095,6 +4107,15 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         false
+    }
+
+    /// Tells the layout where the pointer is on the desktop, for its light on the windows' borders.
+    ///
+    /// None is a pointer that is hidden, or over something that isn't the desktop.
+    pub fn set_pointer_light(&mut self, at: Option<(Output, Point<f64, Logical>)>) {
+        let at = at.filter(|_| self.options.layout.pointer_light.on);
+        let config = self.options.animations.focus_ring.0;
+        self.pointer_light.follow(at, &self.clock, config);
     }
 
     pub fn update_render_elements(&mut self, output: Option<&Output>) {
@@ -4118,7 +4139,13 @@ impl<W: LayoutElement> Layout<W> {
                     Rectangle::new(pos_within_output.upscale(-1.), output_size(&move_.output))
                         .downscale(zoom);
 
-                move_.tile.update_render_elements(true, view_rect);
+                let radius = self.options.layout.pointer_light.radius;
+                let spot = self
+                    .pointer_light
+                    .spot_on(&move_.output, radius)
+                    .map(|spot| spot.within(Point::default(), zoom));
+
+                move_.tile.update_render_elements(true, view_rect, spot);
             }
         }
 
@@ -4151,7 +4178,9 @@ impl<W: LayoutElement> Layout<W> {
                     self.overview_progress.as_ref()
                 };
                 mon.set_overview_progress(progress);
-                mon.update_render_elements(is_active);
+                let radius = self.options.layout.pointer_light.radius;
+                let spot = self.pointer_light.spot_on(&mon.output, radius);
+                mon.update_render_elements(is_active, spot);
             }
         }
     }
@@ -6840,7 +6869,7 @@ impl<W: LayoutElement> Layout<W> {
                 let view_rect =
                     Rectangle::new(pos_within_output.upscale(-1.), output_size(&move_.output))
                         .downscale(zoom);
-                move_.tile.update_render_elements(false, view_rect);
+                move_.tile.update_render_elements(false, view_rect, None);
 
                 move_.tile.store_unmap_snapshot_if_empty(
                     renderer,
