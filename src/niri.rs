@@ -4455,10 +4455,13 @@ impl Niri {
                     // Background and bottom layers move together with the workspaces.
                     if matches!(layer, Layer::Background | Layer::Bottom) {
                         let mon = self.layout.monitor_for_output(output)?;
-                        let (_, geo) = mon.workspace_under(pos_within_output)?;
+                        let (ws, geo) = mon.workspace_under(pos_within_output)?;
+                        if mapped.workspace_id().is_some_and(|id| id != ws.id().get()) {
+                            return None;
+                        }
                         layer_pos_within_output += geo.loc;
-                        // Don't need to deal with zoom here because in the overview background and
-                        // bottom layers don't receive input.
+                        // Don't need to deal with zoom here because in the overview only those that
+                        // belong to a workspace receive input, see workspace_layer_under.
                     }
 
                     let surface_type = if popup {
@@ -4513,6 +4516,35 @@ impl Niri {
 
         let mon = self.layout.monitor_for_output(output).unwrap();
 
+        // In the overview, layers that belong to a single workspace.
+        let workspace_layer_under = |layer| {
+            let (ws, geo) = mon.workspace_under(pos_within_output)?;
+            let pos_within_workspace = (pos_within_output - geo.loc).downscale(mon.overview_zoom());
+
+            layers.layers_on(layer).rev().find_map(|layer_surface| {
+                let mapped = self.mapped_layer_surfaces.get(layer_surface)?;
+                if mapped.workspace_id() != Some(ws.id().get()) {
+                    return None;
+                }
+
+                let layer_pos =
+                    layers.layer_geometry(layer_surface)?.loc.to_f64() + mapped.bob_offset();
+                let (surface, pos_within_layer) = layer_surface.surface_under(
+                    pos_within_workspace - layer_pos,
+                    WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
+                )?;
+
+                // Clients get the pointer position minus the surface position, without the zoom.
+                // So, place the surface where that comes out right for this position.
+                let pos_within_surface =
+                    pos_within_workspace - layer_pos - pos_within_layer.to_f64();
+                Some((
+                    Some((surface, pos_within_output - pos_within_surface)),
+                    (None, Some(layer_surface.clone())),
+                ))
+            })
+        };
+
         let mut under =
             layer_popup_under(Layer::Overlay).or_else(|| layer_toplevel_under(Layer::Overlay));
 
@@ -4554,6 +4586,10 @@ impl Niri {
                 under = under
                     .or_else(|| layer_toplevel_under(Layer::Bottom))
                     .or_else(|| layer_toplevel_under(Layer::Background));
+            } else {
+                under = under
+                    .or_else(|| workspace_layer_under(Layer::Bottom))
+                    .or_else(|| workspace_layer_under(Layer::Background));
             }
         }
 
@@ -6719,6 +6755,14 @@ impl Niri {
         push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
     ) {
         for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
+            // The namespace is the id of the workspace being drawn.
+            if mapped
+                .workspace_id()
+                .is_some_and(|id| ns != Some(id as usize))
+            {
+                continue;
+            }
+
             let loc = geo.loc.to_f64();
             let xray_pos = xray_pos.offset(loc);
             mapped.render_normal(ctx.r(), ns, loc, xray_pos, push);
@@ -6736,6 +6780,14 @@ impl Niri {
         push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
     ) {
         for (mapped, geo) in self.layers_in_render_order(layer_map, layer, for_backdrop) {
+            // The namespace is the id of the workspace being drawn.
+            if mapped
+                .workspace_id()
+                .is_some_and(|id| ns != Some(id as usize))
+            {
+                continue;
+            }
+
             let loc = geo.loc.to_f64();
             let xray_pos = xray_pos.offset(loc);
             mapped.render_popups(ctx.r(), ns, loc, xray_pos, push);

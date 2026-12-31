@@ -4201,7 +4201,18 @@ impl State {
                 }
             }
 
-            if let Some(mapped) = self.niri.window_under_cursor() {
+            // A layer that belongs to a workspace takes the click itself.
+            let on_workspace_layer = is_overview_open && {
+                let under = self.niri.contents_under(pointer.current_location());
+                under
+                    .layer
+                    .and_then(|layer| self.niri.mapped_layer_surfaces.get(&layer))
+                    .is_some_and(|mapped| mapped.workspace_id().is_some())
+            };
+
+            if on_workspace_layer {
+                // Nothing to do, the click goes to the layer below.
+            } else if let Some(mapped) = self.niri.window_under_cursor() {
                 let window = mapped.window.clone();
 
                 // Check if we need to start an interactive move.

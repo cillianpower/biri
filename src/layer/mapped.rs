@@ -53,6 +53,9 @@ pub struct MappedLayer {
 
     /// Clock for driving animations.
     clock: Clock,
+
+    /// Id of the workspace that the surface's namespace says it belongs to.
+    workspace_id: Option<u64>,
 }
 
 niri_render_elements! {
@@ -79,7 +82,10 @@ impl MappedLayer {
         shadow_config.on = false;
         shadow_config.merge_with(&rules.shadow);
 
+        let workspace_id = workspace_id_from_namespace(surface.namespace());
+
         Self {
+            workspace_id,
             surface,
             pre_commit_hook,
             rules,
@@ -155,6 +161,17 @@ impl MappedLayer {
 
     pub fn take_recompute_rules_on_commit(&mut self) -> bool {
         std::mem::take(&mut self.recompute_rules_on_commit)
+    }
+
+    /// Id of the only workspace that this surface shows on.
+    ///
+    /// Background and bottom layers move together with the workspaces, so normally each workspace
+    /// shows all of them. A client can make one for a single workspace by ending its namespace in
+    /// `#workspace=<id>`, with the id from the IPC. It also gets pointer input in the overview.
+    pub fn workspace_id(&self) -> Option<u64> {
+        matches!(self.surface.layer(), Layer::Background | Layer::Bottom)
+            .then_some(self.workspace_id)
+            .flatten()
     }
 
     pub fn place_within_backdrop(&self) -> bool {
@@ -341,5 +358,24 @@ impl MappedLayer {
 impl Drop for MappedLayer {
     fn drop(&mut self) {
         remove_pre_commit_hook(self.surface.wl_surface(), &self.pre_commit_hook);
+    }
+}
+
+fn workspace_id_from_namespace(namespace: &str) -> Option<u64> {
+    let (_, id) = namespace.rsplit_once("#workspace=")?;
+    id.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_id_in_namespace() {
+        let id = workspace_id_from_namespace;
+        assert_eq!(id("shell:name#workspace=12"), Some(12));
+        assert_eq!(id("shell:name"), None);
+        assert_eq!(id("shell:name#workspace="), None);
+        assert_eq!(id("shell:name#workspace=2x"), None);
     }
 }
