@@ -273,11 +273,11 @@ impl Xray {
 
                 let buffer = &self.buffers.background_for(*ws_id)[ctx.target as usize];
                 let mut background = buffer.borrow_mut();
-                let prev = background.commit();
+                let prev = background.commit(blur);
                 if !background.prepare(ctx.renderer, blur) {
                     continue;
                 }
-                if background.commit() != prev {
+                if background.commit(blur) != prev {
                     trace!("background damaged");
                 }
                 let buf_size = background.logical_size();
@@ -345,7 +345,7 @@ impl Xray {
 
                 let elem = XrayElement {
                     buffer: buffer.clone(),
-                    id: background.id().clone(),
+                    id: background.id(blur).clone(),
                     geometry,
                     src,
                     subregion: params.subregion.clone(),
@@ -391,11 +391,11 @@ impl Xray {
         for (ws_id, crop, alpha) in backdrops {
             let buffer = &self.buffers.backdrop_for(ws_id)[ctx.target as usize];
             let mut backdrop = buffer.borrow_mut();
-            let prev = backdrop.commit();
+            let prev = backdrop.commit(blur);
             if !backdrop.prepare(ctx.renderer, blur) {
                 continue;
             }
-            if backdrop.commit() != prev {
+            if backdrop.commit(blur) != prev {
                 trace!("backdrop damaged");
             }
 
@@ -435,7 +435,7 @@ impl Xray {
 
             let elem = XrayElement {
                 buffer: buffer.clone(),
-                id: backdrop.id().clone(),
+                id: backdrop.id(blur).clone(),
                 geometry,
                 src,
                 subregion: params.subregion.clone(),
@@ -491,7 +491,7 @@ impl Element for XrayElement {
     }
 
     fn current_commit(&self) -> CommitCounter {
-        self.buffer.borrow().commit()
+        self.buffer.borrow().commit(self.blur)
     }
 
     fn src(&self) -> Rectangle<f64, Buffer> {
@@ -555,6 +555,9 @@ impl RenderElement<GlesRenderer> for XrayElement {
         } else {
             damage
         };
+
+        // The texture can be smaller than what it is a picture of.
+        let src = src.upscale(buffer.texture_scale(self.blur));
 
         let uniforms = self.program.is_some().then(|| self.compute_uniforms());
         let uniforms = uniforms.as_ref().map_or(&[][..], |x| &x[..]);

@@ -28,6 +28,30 @@ pub struct BlurOptions {
     pub offset: f64,
 }
 
+impl BlurOptions {
+    /// The options that blur a picture at a half of its size as these blur it at its full size.
+    ///
+    /// That is a pass less. What the pass at the full size would have added to the blur is made up
+    /// for by a wider offset.
+    pub fn from_half(self) -> Self {
+        let passes = self.passes.saturating_sub(1).max(1);
+        // Variance along one axis in pixels of the full size, for an offset of 1. A step down takes half
+        // its weight from a pixel of its source away each way. A step up takes two thirds from half a
+        // pixel of its source away each way, and a third from a whole one away along either axis.
+        let down = |level: i32| 0.5 * 4f64.powi(level);
+        let up = |level: i32| 4f64.powi(level) / 3.;
+        let variance = |from: i32| {
+            (from..i32::from(self.passes))
+                .map(|level| down(level) + up(level + 1))
+                .sum::<f64>()
+        };
+        Self {
+            passes,
+            offset: self.offset * (variance(0) / variance(1)).sqrt(),
+        }
+    }
+}
+
 impl From<niri_config::Blur> for BlurOptions {
     fn from(config: niri_config::Blur) -> Self {
         Self {

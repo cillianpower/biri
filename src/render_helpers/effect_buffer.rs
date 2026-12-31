@@ -1,24 +1,20 @@
-use std::mem;
-
 use anyhow::{ensure, Context as _};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::element::{Id, RenderElementStates};
 use smithay::backend::renderer::gles::{GlesFrame, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::backend::renderer::{
     Bind as _, Color32F, ContextId, FrameContext as _, Offscreen as _, Renderer as _, Texture,
 };
-use smithay::utils::{Buffer, Logical, Physical, Scale, Size, Transform};
+use smithay::utils::{Buffer, Logical, Physical, Point, Scale, Size, Transform};
 
 use crate::niri::OutputRenderElements;
 use crate::render_helpers::blur::{Blur, BlurOptions};
 
 #[derive(Debug)]
 pub struct EffectBuffer {
-    /// Id to be used for this effect buffer's elements.
-    id: Id,
-
     /// Size of the effect buffer.
     size: Size<i32, Buffer>,
     /// Scale of the effect buffer.
@@ -28,24 +24,42 @@ pub struct EffectBuffer {
 
     /// Elements to be rendered on demand.
     elements: Elements,
-    /// Offscreen buffer where elements get rendered.
-    offscreen: Option<Offscreen>,
+    /// The elements rendered as they are, for those who don't blur them.
+    sharp: Contents,
+    /// The elements rendered at a half of the size, to be blurred.
+    ///
+    /// The first step of the blur halves them anyway and the last one brings them back, and those two
+    /// are most of its work: each is as many pixels as all the steps between them several times over.
+    half: Contents,
+    /// Blurred version of `half`.
+    ///
+    /// When it needs to be blurred again, this field must be reset to `None`.
+    blurred: Option<GlesTexture>,
     /// Blurring program, if available.
     blur: Option<Blur>,
-
-    /// Commit counter that takes into account both original and blurred texture changes.
-    commit_counter: CommitCounter,
 }
 
+#[derive(Debug, Default)]
+struct Elements {
+    // Kept when cleared to avoid reallocating it every time.
+    list: Vec<OutputRenderElements<GlesRenderer>>,
+    /// Which contents these are: goes up each time there are new ones, 0 is none so far.
+    generation: u64,
+    /// Whether the list has been cleared since: it is not that there is nothing to render, there is
+    /// just nothing to render it from.
+    cleared: bool,
+}
+
+/// The elements rendered at one size.
 #[derive(Debug)]
-enum Elements {
-    /// Contents remain unchanged.
-    Unchanged(
-        // Storage to avoid reallocating it every time.
-        Vec<OutputRenderElements<GlesRenderer>>,
-    ),
-    /// New contents, need to check damage and render.
-    New(Vec<OutputRenderElements<GlesRenderer>>),
+struct Contents {
+    /// Id of the elements that show this version.
+    id: Id,
+    offscreen: Option<Offscreen>,
+    /// Generation of the elements it was last asked for.
+    generation: u64,
+    /// Commit counter that takes into account changes of the texture and of how it is blurred.
+    commit_counter: CommitCounter,
 }
 
 #[derive(Debug)]
@@ -54,44 +68,47 @@ struct Offscreen {
     texture: GlesTexture,
     /// Id of the renderer context that the texture comes from.
     renderer_context_id: ContextId<GlesTexture>,
-    /// Scale of the texture.
+    /// Scale of the elements.
     scale: Scale<f64>,
     /// Damage tracker for drawing to the texture.
     damage: OutputDamageTracker,
     /// Render element states from the last render into the offscreen.
     states: RenderElementStates,
-    /// Rendered blurred version of the texture.
-    ///
-    /// When texture needs to be reblurred, this field must be reset to `None`.
-    blurred: Option<GlesTexture>,
 }
 
-impl Default for Elements {
-    fn default() -> Self {
-        Self::Unchanged(Vec::new())
-    }
-}
+/// After how many new contents that nobody asked for an offscreen is let go of.
+const UNUSED_GENERATIONS: u64 = 120;
 
 impl EffectBuffer {
     pub fn new() -> Self {
         Self {
-            id: Id::new(),
             size: Size::default(),
             scale: Scale::from(1.),
             blur_options: BlurOptions::default(),
             elements: Elements::default(),
-            offscreen: None,
+            sharp: Contents::new(),
+            half: Contents::new(),
+            blurred: None,
             blur: None,
-            commit_counter: CommitCounter::default(),
         }
     }
 
-    pub fn id(&self) -> &Id {
-        &self.id
+    /// Id of the element that shows it, blurred or not: each has its own, as their commits aren't the
+    /// same either.
+    pub fn id(&self, blur: bool) -> &Id {
+        if blur {
+            &self.half.id
+        } else {
+            &self.sharp.id
+        }
     }
 
-    pub fn commit(&self) -> CommitCounter {
-        self.commit_counter
+    pub fn commit(&self, blur: bool) -> CommitCounter {
+        if blur {
+            self.half.commit_counter
+        } else {
+            self.sharp.commit_counter
+        }
     }
 
     pub fn logical_size(&self) -> Size<f64, Logical> {
@@ -102,8 +119,39 @@ impl EffectBuffer {
         self.scale
     }
 
-    pub fn render_element_states(&self) -> Option<&RenderElementStates> {
-        self.offscreen.as_ref().map(|o| &o.states)
+    /// Each version of the contents that is in use: the id of its elements, and the render element
+    /// states of what is in it.
+    pub fn in_use(&self) -> impl Iterator<Item = (&Id, &RenderElementStates)> {
+        [&self.sharp, &self.half]
+            .into_iter()
+            .filter(|contents| contents.generation == self.elements.generation)
+            .filter_map(|contents| Some((&contents.id, &contents.offscreen.as_ref()?.states)))
+    }
+
+    /// Size of the texture that `render` gives.
+    ///
+    /// Rounded up, so that there is always something of it.
+    fn texture_size(&self, blur: bool) -> Size<i32, Buffer> {
+        if blur && self.blurs_half() {
+            Size::from(((self.size.w + 1) / 2, (self.size.h + 1) / 2))
+        } else {
+            self.size
+        }
+    }
+
+    /// How many pixels of the texture that `render` gives one pixel of the contents is.
+    pub fn texture_scale(&self, blur: bool) -> Scale<f64> {
+        let size = self.texture_size(blur).to_f64();
+        let full = self.size.to_f64();
+        Scale {
+            x: size.w / f64::max(full.w, 1.),
+            y: size.h / f64::max(full.h, 1.),
+        }
+    }
+
+    /// Whether it is blurred from half the size. A blur of a single pass has no steps to spare.
+    fn blurs_half(&self) -> bool {
+        self.blur_options.passes > 1
     }
 
     pub fn update_size(&mut self, size: Size<i32, Physical>, scale: Scale<f64>) {
@@ -116,47 +164,174 @@ impl EffectBuffer {
             return;
         }
 
+        // The offscreen notices by itself if this makes it another size.
         self.blur_options = options;
 
-        if let Some(offscreen) = &mut self.offscreen {
-            if offscreen.blurred.is_some() {
-                offscreen.blurred = None;
-                self.commit_counter.increment();
-            }
+        if self.blurred.take().is_some() {
+            self.half.commit_counter.increment();
         }
     }
 
+    /// Storage for new contents.
     pub fn elements(&mut self) -> &mut Vec<OutputRenderElements<GlesRenderer>> {
-        // Assume we're going to insert new elements, switch to New.
-        match mem::take(&mut self.elements) {
-            Elements::Unchanged(elements) | Elements::New(elements) => {
-                self.elements = Elements::New(elements);
+        self.elements.generation += 1;
+        self.elements.cleared = false;
+        self.elements.list.clear();
+
+        for contents in [&mut self.sharp, &mut self.half] {
+            if self.elements.generation - contents.generation > UNUSED_GENERATIONS
+                && contents.offscreen.take().is_some()
+            {
+                trace!("dropping an offscreen that nobody asks for");
             }
         }
-        let Elements::New(elements) = &mut self.elements else {
-            unreachable!();
-        };
-        elements
+        if self.half.offscreen.is_none() {
+            self.blurred = None;
+            self.blur = None;
+        }
+
+        &mut self.elements.list
+    }
+
+    /// Drops the elements, which keep other things alive. What was rendered of them stays.
+    pub fn clear_elements(&mut self) {
+        self.elements.list.clear();
+        self.elements.cleared = true;
     }
 
     pub fn prepare(&mut self, renderer: &mut GlesRenderer, blur: bool) -> bool {
-        if let Err(err) = self.prepare_offscreen(renderer) {
-            warn!("error preparing offscreen: {err:?}");
-            return false;
+        let size = self.texture_size(blur);
+        let texture_scale = self.texture_scale(blur);
+        let contents = if blur {
+            &mut self.half
+        } else {
+            &mut self.sharp
         };
 
-        if blur {
-            if let Err(err) = self.prepare_blur(renderer) {
-                warn!("error preparing blur: {err:?}");
+        match contents.prepare(renderer, size, self.scale, texture_scale, &self.elements) {
+            Ok(true) => {
+                if blur {
+                    self.blurred = None;
+                }
+            }
+            Ok(false) => (),
+            Err(err) => {
+                warn!("error preparing offscreen: {err:?}");
                 return false;
+            }
+        }
+
+        if blur {
+            match self.prepare_blur(renderer) {
+                Ok(true) => (),
+                // Nobody is to count on it: it can't be drawn.
+                Ok(false) => return false,
+                Err(err) => {
+                    warn!("error preparing blur: {err:?}");
+                    return false;
+                }
             }
         }
 
         true
     }
 
-    fn prepare_offscreen(&mut self, renderer: &mut GlesRenderer) -> anyhow::Result<()> {
-        let _span = tracy_client::span!("EffectBuffer::prepare_offscreen");
+    /// The options for blurring the half-size contents, so that they look as the full-size ones
+    /// blurred with the options that were set.
+    fn half_blur_options(&self) -> BlurOptions {
+        if self.blurs_half() {
+            self.blur_options.from_half()
+        } else {
+            self.blur_options
+        }
+    }
+
+    /// Returns whether it can be blurred.
+    fn prepare_blur(&mut self, renderer: &mut GlesRenderer) -> anyhow::Result<bool> {
+        if self.blurred.is_some() {
+            // Already rendered.
+            return Ok(true);
+        }
+
+        let options = self.half_blur_options();
+        let offscreen = self.half.offscreen.as_ref().context("missing offscreen")?;
+
+        if let Some(blur) = &self.blur {
+            if blur.context_id() != renderer.context_id() {
+                debug!("recreating blur: renderer changed");
+                self.blur = None;
+            }
+        }
+
+        let blur = if let Some(blur) = &mut self.blur {
+            blur
+        } else {
+            let Some(blur) = Blur::new(renderer) else {
+                // Missing blur shader.
+                return Ok(false);
+            };
+            self.blur.insert(blur)
+        };
+
+        ensure!(
+            offscreen.renderer_context_id == renderer.context_id(),
+            "wrong renderer context id"
+        );
+
+        blur.prepare_textures(
+            |fourcc, size| renderer.create_buffer(fourcc, size),
+            &offscreen.texture,
+            options,
+        )
+        .context("error preparing blur textures")?;
+
+        Ok(true)
+    }
+
+    pub fn render(&mut self, frame: &mut GlesFrame, blur: bool) -> anyhow::Result<GlesTexture> {
+        if !blur {
+            let offscreen = self.sharp.offscreen.as_ref();
+            return Ok(offscreen.context("offscreen is missing")?.texture.clone());
+        }
+
+        if let Some(texture) = &self.blurred {
+            return Ok(texture.clone());
+        }
+
+        let options = self.half_blur_options();
+        let offscreen = self.half.offscreen.as_ref();
+        let offscreen = offscreen.context("offscreen is missing")?;
+        let blur = self.blur.as_mut().context("blur is missing")?;
+        let mut guard = frame.renderer();
+        let renderer = guard.as_mut();
+        let blurred = blur
+            .render(renderer, &offscreen.texture, options)
+            .context("error rendering blur")?;
+        Ok(self.blurred.insert(blurred).clone())
+    }
+}
+
+impl Contents {
+    fn new() -> Self {
+        Self {
+            id: Id::new(),
+            offscreen: None,
+            generation: 0,
+            commit_counter: CommitCounter::default(),
+        }
+    }
+
+    /// Renders the elements at `texture_scale` of their size into a texture of `size`, if they are
+    /// new, and returns whether that changed anything.
+    fn prepare(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Buffer>,
+        scale: Scale<f64>,
+        texture_scale: Scale<f64>,
+        elements: &Elements,
+    ) -> anyhow::Result<bool> {
+        let _span = tracy_client::span!("Contents::prepare");
 
         // Check if we need to create or recreate the texture.
         let size_string;
@@ -168,10 +343,10 @@ impl EffectBuffer {
         }) = &mut self.offscreen
         {
             let old_size = texture.size();
-            if old_size != self.size {
+            if old_size != size {
                 size_string = format!(
                     "size changed from {} × {} to {} × {}",
-                    old_size.w, old_size.h, self.size.w, self.size.h
+                    old_size.w, old_size.h, size.w, size.h
                 );
                 reason = &size_string;
 
@@ -189,6 +364,9 @@ impl EffectBuffer {
             reason = "first render";
         }
 
+        let mut changed = false;
+        let buffer_size = size.to_logical(1, Transform::Normal).to_physical(1);
+
         let offscreen = if let Some(offscreen) = &mut self.offscreen {
             offscreen
         } else {
@@ -197,129 +375,68 @@ impl EffectBuffer {
             span.emit_text(reason);
 
             let texture: GlesTexture = renderer
-                .create_buffer(Fourcc::Abgr8888, self.size)
+                .create_buffer(Fourcc::Abgr8888, size)
                 .context("error creating texture")?;
 
-            let buffer_size = self.size.to_logical(1, Transform::Normal).to_physical(1);
-            let damage = OutputDamageTracker::new(buffer_size, self.scale, Transform::Normal);
+            // Nothing is in it yet, also if these elements were asked for before.
+            self.generation = 0;
+            changed = true;
 
             self.offscreen.insert(Offscreen {
                 texture,
                 renderer_context_id: renderer.context_id(),
-                scale: self.scale,
-                damage,
+                scale,
+                damage: OutputDamageTracker::new(buffer_size, scale, Transform::Normal),
                 states: RenderElementStates::default(),
-                blurred: None,
             })
         };
 
         // Recreate the damage tracker if the scale changes. We already recreate it for buffer size
         // changes, and transform is always Normal.
-        if offscreen.scale != self.scale {
-            offscreen.scale = self.scale;
+        if offscreen.scale != scale {
+            offscreen.scale = scale;
 
             trace!("recreating damage tracker due to scale change");
-            let buffer_size = self.size.to_logical(1, Transform::Normal).to_physical(1);
-            offscreen.damage = OutputDamageTracker::new(buffer_size, self.scale, Transform::Normal);
-
-            self.commit_counter.increment();
-            offscreen.blurred = None;
+            offscreen.damage = OutputDamageTracker::new(buffer_size, scale, Transform::Normal);
+            changed = true;
         }
 
         // Render the elements if any.
-        let mut elements = match mem::take(&mut self.elements) {
-            Elements::New(elements) => elements,
-            x @ Elements::Unchanged(_) => {
-                // No redrawing necessary.
-                self.elements = x;
-                return Ok(());
-            }
-        };
+        //
+        // If they have been cleared, what is there stays; but if there is nothing yet, it has to be
+        // nothing and not whatever was in that memory.
+        if self.generation == 0 || (self.generation != elements.generation && !elements.cleared) {
+            let elements_at_scale: Vec<_> = elements
+                .list
+                .iter()
+                .map(|elem| {
+                    RescaleRenderElement::from_element(elem, Point::default(), texture_scale)
+                })
+                .collect();
 
-        let res = {
             let mut target = renderer
                 .bind(&mut offscreen.texture)
                 .context("error binding texture")?;
-            offscreen
+            let res = offscreen
                 .damage
-                .render_output(renderer, &mut target, 1, &elements, Color32F::TRANSPARENT)
-                .context("error rendering")?
-        };
+                .render_output(
+                    renderer,
+                    &mut target,
+                    1,
+                    &elements_at_scale,
+                    Color32F::TRANSPARENT,
+                )
+                .context("error rendering")?;
 
-        offscreen.states = res.states;
+            changed |= res.damage.is_some();
+            offscreen.states = res.states;
+            self.generation = elements.generation;
+        }
 
-        if res.damage.is_some() {
+        if changed {
             self.commit_counter.increment();
-
-            // Original texture changed; reset the blurred texture.
-            offscreen.blurred = None;
         }
 
-        // Clear and put the storage back.
-        elements.clear();
-        self.elements = Elements::Unchanged(elements);
-
-        Ok(())
-    }
-
-    fn prepare_blur(&mut self, renderer: &mut GlesRenderer) -> anyhow::Result<()> {
-        let offscreen = self.offscreen.as_mut().context("missing offscreen")?;
-        if offscreen.blurred.is_some() {
-            // Already rendered.
-            return Ok(());
-        }
-
-        if let Some(blur) = &self.blur {
-            if blur.context_id() != renderer.context_id() {
-                debug!("recreating blur: renderer changed");
-                self.blur = None;
-            }
-        }
-
-        let blur = if let Some(blur) = &mut self.blur {
-            blur
-        } else {
-            let Some(blur) = Blur::new(renderer) else {
-                // Missing blur shader.
-                return Ok(());
-            };
-            self.blur.insert(blur)
-        };
-
-        ensure!(
-            offscreen.renderer_context_id == renderer.context_id(),
-            "wrong renderer context id"
-        );
-
-        blur.prepare_textures(
-            |fourcc, size| renderer.create_buffer(fourcc, size),
-            &offscreen.texture,
-            self.blur_options,
-        )
-        .context("error preparing blur textures")?;
-
-        Ok(())
-    }
-
-    pub fn render(&mut self, frame: &mut GlesFrame, blur: bool) -> anyhow::Result<GlesTexture> {
-        let offscreen = self.offscreen.as_mut().context("offscreen is missing")?;
-
-        if !blur {
-            return Ok(offscreen.texture.clone());
-        }
-
-        let texture = if let Some(texture) = &offscreen.blurred {
-            texture.clone()
-        } else {
-            let blur = self.blur.as_mut().context("blur is missing")?;
-            let mut guard = frame.renderer();
-            let renderer = guard.as_mut();
-            let blurred = blur
-                .render(renderer, &offscreen.texture, self.blur_options)
-                .context("error rendering blur")?;
-            offscreen.blurred.insert(blurred).clone()
-        };
-
-        Ok(texture)
+        Ok(changed)
     }
 }

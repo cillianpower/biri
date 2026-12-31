@@ -6592,7 +6592,6 @@ impl Niri {
             let ns = id.map(|id| id as usize);
             let mut buffer = buffers[ctx.target as usize].borrow_mut();
             let elements = buffer.elements();
-            elements.clear();
             self.render_layer_normal(
                 ctx.r(),
                 ns,
@@ -6888,7 +6887,7 @@ impl Niri {
         // Clear the xray elements for all render targets after all rendering that could use them
         // did so.
         for buf in xray.buffers.iter() {
-            buf.borrow_mut().elements().clear();
+            buf.borrow_mut().clear_elements();
         }
     }
 
@@ -7622,17 +7621,13 @@ impl Niri {
                     // A layer may be present in the backgrounds of several workspaces. Prefer one
                     // that is itself on screen.
                     let mut found = None;
-                    for buffer in xray.buffers.for_target(RenderTarget::Output) {
-                        let buffer = buffer.borrow();
-                        if buffer
-                            .render_element_states()
-                            .is_some_and(|s| s.element_was_presented(id.clone()))
-                        {
-                            let presented =
-                                render_element_states.element_was_presented(buffer.id().clone());
-                            found = Some(buffer.id().clone());
-                            if presented {
-                                break;
+                    'buffers: for buffer in xray.buffers.for_target(RenderTarget::Output) {
+                        for (elem_id, states) in buffer.borrow().in_use() {
+                            if states.element_was_presented(id.clone()) {
+                                found = Some(elem_id.clone());
+                                if render_element_states.element_was_presented(elem_id.clone()) {
+                                    break 'buffers;
+                                }
                             }
                         }
                     }
