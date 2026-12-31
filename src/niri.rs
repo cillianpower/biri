@@ -155,7 +155,7 @@ use crate::input::{
 };
 use crate::ipc::server::IpcServer;
 use crate::layer::mapped::LayerSurfaceRenderElement;
-use crate::layer::MappedLayer;
+use crate::layer::{BackdropPictures, MappedLayer};
 use crate::layout::pointer_light::is_near_reserved;
 use crate::layout::tile::TileRenderElement;
 use crate::layout::workspace::{Workspace, WorkspaceId};
@@ -5442,13 +5442,20 @@ impl Niri {
                 let blur_options = BlurOptions::from(self.config.borrow().blur);
 
                 let layer_map = layer_map_for_output(out);
-                let own_backgrounds: Vec<u64> = layer_map
-                    .layers_on(Layer::Background)
-                    .filter_map(|surface| self.mapped_layer_surfaces.get(surface))
-                    .filter(|mapped| !mapped.place_within_backdrop())
-                    .filter_map(|mapped| mapped.workspace_id())
-                    .collect();
-                state.xray.buffers.set_own_backgrounds(&own_backgrounds);
+                let backgrounds = || {
+                    layer_map
+                        .layers_on(Layer::Background)
+                        .filter_map(|surface| self.mapped_layer_surfaces.get(surface))
+                };
+                let own = |in_backdrop: bool| -> Vec<u64> {
+                    backgrounds()
+                        .filter(|mapped| mapped.place_within_backdrop() == in_backdrop)
+                        .filter_map(|mapped| mapped.workspace_id())
+                        .collect()
+                };
+                state.xray.buffers.set_own_backgrounds(&own(false));
+                state.xray.buffers.set_own_backdrops(&own(true));
+                state.xray.pictures = backdrop_pictures(backgrounds(), mon);
 
                 for buf in state.xray.buffers.iter() {
                     let mut buffer = buf.borrow_mut();
@@ -6132,7 +6139,8 @@ impl Niri {
                 ($layer:expr) => {{
                     for (mapped, geo) in self.lock_screen_layers(&layer_map, $layer) {
                         let loc = geo.loc.to_f64();
-                        mapped.render_normal(ctx.r(), None, loc, XrayPos::default(), &mut |elem| {
+                        let pos = XrayPos::default();
+                        mapped.render_normal(ctx.r(), None, loc, pos, 1., &mut |elem| {
                             push(elem.into())
                         });
                     }
@@ -6233,6 +6241,7 @@ impl Niri {
 
         // Get layer-shell elements.
         let layer_map = layer_map_for_output(output);
+        let pictures = &state.xray.pictures;
 
         // We use macros instead of closures to avoid borrowing issues (renderer and push() go
         // into different functions).
@@ -6273,11 +6282,6 @@ impl Niri {
                     $backdrop,
                     $push,
                 );
-            }};
-            ($layer:expr, true) => {{
-                push_normal_from_layer!($layer, None, XrayPos::default(), true, &mut |elem| {
-                    push(elem.into())
-                });
             }};
             ($layer:expr, $ns:expr, $xray_pos:expr, $push:expr) => {{
                 push_normal_from_layer!($layer, $ns, $xray_pos, false, $push);
@@ -6393,6 +6397,17 @@ impl Niri {
                     push_normal_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
 
                     process!(geo)(ws.render_background());
+
+                    let id = ws.id().get();
+                    self.render_picture_within(
+                        ctx.r(),
+                        &layer_map,
+                        pictures,
+                        id,
+                        geo,
+                        output_scale,
+                        &mut |elem| push(elem.into()),
+                    );
                 }
             }
         }
@@ -6544,7 +6559,7 @@ impl Niri {
 
         // Then the backdrop.
         push_popups_from_layer!(Layer::Background, true);
-        push_normal_from_layer!(Layer::Background, true);
+        self.render_backdrop_pictures(ctx.r(), &layer_map, pictures, &mut |elem| push(elem.into()));
 
         push(backdrop);
     }
@@ -6571,11 +6586,8 @@ impl Niri {
         // Perhaps in the future when offscreen rendering becomes on-demand, this optimization will
         // be possible.
 
-        let own_backgrounds = xray.buffers.own_background.iter();
-        let backgrounds = own_backgrounds
-            .map(|(id, buffers)| (Some(*id as usize), buffers))
-            .chain([(None, &xray.buffers.background)]);
-        for (ns, buffers) in backgrounds {
+        for (id, for_backdrop, buffers) in xray.buffers.with_workspaces() {
+            let ns = id.map(|id| id as usize);
             let mut buffer = buffers[ctx.target as usize].borrow_mut();
             let elements = buffer.elements();
             elements.clear();
@@ -6585,24 +6597,7 @@ impl Niri {
                 &layer_map,
                 Layer::Background,
                 XrayPos::default(),
-                false,
-                &mut |elem| elements.push(elem.into()),
-            );
-            // Avoid unused capacity remaining forever.
-            elements.shrink_to_fit();
-        }
-
-        let mut buffer = xray.buffers.backdrop[ctx.target as usize].borrow_mut();
-        {
-            let elements = buffer.elements();
-            elements.clear();
-            self.render_layer_normal(
-                ctx.r(),
-                None,
-                &layer_map,
-                Layer::Background,
-                XrayPos::default(),
-                true,
+                for_backdrop,
                 &mut |elem| elements.push(elem.into()),
             );
             // Avoid unused capacity remaining forever.
@@ -6716,6 +6711,10 @@ impl Niri {
             // windows above so they land behind them (niri renders earlier-pushed elements on
             // top). No host-centering relocate: geo is the target's own, unshifted.
             let target_layer_map = layer_map_for_output(&target);
+            let backgrounds = target_layer_map
+                .layers_on(Layer::Background)
+                .filter_map(|surface| self.mapped_layer_surfaces.get(surface));
+            let pictures = backdrop_pictures(backgrounds, m);
             for (ws, geo) in m.workspaces_with_render_geo_at_zoom(bake_zoom) {
                 let ns = Some(ws.id().get() as usize);
                 self.render_layer_normal(
@@ -6753,7 +6752,19 @@ impl Niri {
                 {
                     elements.push(OutputRenderElements::RelocatedColor(w));
                 }
+                self.render_picture_within(
+                    ctx.r(),
+                    &target_layer_map,
+                    &pictures,
+                    ws.id().get(),
+                    geo,
+                    target_output_scale,
+                    &mut |elem| elements.push(OutputRenderElements::RelocatedLayerSurface(elem)),
+                );
             }
+            self.render_backdrop_pictures(ctx.r(), &target_layer_map, &pictures, &mut |elem| {
+                elements.push(OutputRenderElements::LayerSurface(elem))
+            });
             drop(target_layer_map);
 
             // Backdrop last (behind everything — earlier-pushed elements render on top): the
@@ -6958,7 +6969,72 @@ impl Niri {
 
             let loc = geo.loc.to_f64();
             let xray_pos = xray_pos.offset(loc);
-            mapped.render_normal(ctx.r(), ns, loc, xray_pos, push);
+            mapped.render_normal(ctx.r(), ns, loc, xray_pos, 1., push);
+        }
+    }
+
+    /// What is in the backdrop: the shared surfaces, and over them those of the workspaces in the
+    /// middle of the screen.
+    fn render_backdrop_pictures<R: NiriRenderer>(
+        &self,
+        mut ctx: RenderCtx<R>,
+        layer_map: &LayerMap,
+        pictures: &BackdropPictures,
+        push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
+    ) {
+        let own = pictures.over_shared().into_iter();
+        let own = own.map(|(id, opacity)| (Some(id), opacity));
+        for (id, opacity) in own.chain([(None, 1.)]) {
+            self.render_backdrop_picture(ctx.r(), layer_map, id, opacity, push);
+        }
+    }
+
+    /// The part of its picture that a workspace shows within its bounds in the overview: in the same
+    /// place on the screen as in the backdrop, not zoomed out with the workspace.
+    fn render_picture_within<R: NiriRenderer>(
+        &self,
+        ctx: RenderCtx<R>,
+        layer_map: &LayerMap,
+        pictures: &BackdropPictures,
+        id: u64,
+        geo: Rectangle<f64, Logical>,
+        scale: Scale<f64>,
+        push: &mut dyn FnMut(CroppedLayerSurfaceRenderElement<R>),
+    ) {
+        let opacity = pictures.within(id);
+        if opacity == 0. {
+            return;
+        }
+
+        let crop = geo.to_physical_precise_round(scale);
+        let id = pictures.picture_of(id);
+        self.render_backdrop_picture(ctx, layer_map, id, opacity, &mut |elem| {
+            let elem = RescaleRenderElement::from_element(elem, Point::default(), 1.);
+            let elem =
+                RelocateRenderElement::from_element(elem, Point::default(), Relocate::Relative);
+            if let Some(elem) = CropRenderElement::from_element(elem, scale, crop) {
+                push(elem);
+            }
+        });
+    }
+
+    fn render_backdrop_picture<R: NiriRenderer>(
+        &self,
+        mut ctx: RenderCtx<R>,
+        layer_map: &LayerMap,
+        workspace_id: Option<u64>,
+        opacity: f32,
+        push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
+    ) {
+        let ns = workspace_id.map(|id| id as usize);
+        for (mapped, geo) in self.layers_in_render_order(layer_map, Layer::Background, true) {
+            if mapped.workspace_id() != workspace_id {
+                continue;
+            }
+
+            let loc = geo.loc.to_f64();
+            let xray_pos = XrayPos::default().offset(loc);
+            mapped.render_normal(ctx.r(), ns, loc, xray_pos, opacity, push);
         }
     }
 
@@ -10017,6 +10093,29 @@ pub(crate) fn global_shader_pass_sources(cfg: &niri_config::GlobalShader) -> Vec
     }
     out
 }
+
+/// Whose picture is in an output's backdrop, and which workspaces show theirs within their bounds.
+fn backdrop_pictures<'a>(
+    backgrounds: impl Iterator<Item = &'a MappedLayer>,
+    mon: &crate::layout::monitor::Monitor<Mapped>,
+) -> BackdropPictures {
+    let mut own = Vec::new();
+    let mut shared = false;
+    for mapped in backgrounds.filter(|mapped| mapped.place_within_backdrop()) {
+        match mapped.workspace_id() {
+            Some(id) => own.push(id),
+            None => shared = true,
+        }
+    }
+
+    let middle = mon.workspaces_in_middle().into_iter();
+    let middle = middle.map(|(id, share)| (id.get(), share as f32)).collect();
+    let overview = mon.overview_progress_value().unwrap_or(0.) as f32;
+    BackdropPictures::new(own, shared, middle, overview)
+}
+
+type CroppedLayerSurfaceRenderElement<R> =
+    CropRenderElement<RelocateRenderElement<RescaleRenderElement<LayerSurfaceRenderElement<R>>>>;
 
 fn scale_relocate_crop<E: Element>(
     elem: E,

@@ -4,7 +4,9 @@ use niri_config::{BackgroundEffect, BlockOutFrom, CornerRadius, ResolvedPopupsRu
 use smithay::desktop::LayerSurface;
 use smithay::wayland::shell::wlr_layer::Layer;
 
+pub mod backdrop;
 pub mod mapped;
+pub use backdrop::BackdropPictures;
 pub use mapped::MappedLayer;
 
 /// Rules fully resolved for a layer-shell surface.

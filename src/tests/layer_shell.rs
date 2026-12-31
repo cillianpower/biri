@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use insta::assert_snapshot;
 use niri_config::Config;
 use smithay::backend::input::{InputEvent, InputTime, KeyState};
@@ -537,4 +539,87 @@ fn focus_on_type_in_overview() {
     key pressed: 16
     key released: 16
     ");
+}
+
+#[test]
+fn workspace_backdrop_comes_with_its_workspace() {
+    let config = r##"
+layout { background-color "transparent"; }
+animations { off; }
+workspace "a"
+workspace "b"
+layer-rule {
+    match namespace="^wallpaper"
+    place-within-backdrop true
+}
+"##;
+    let mut f = Fixture::with_config(Config::parse_mem(config).unwrap());
+    f.add_output(1, (1920, 1080));
+
+    let ids: Vec<u64> = f
+        .niri()
+        .layout
+        .workspaces()
+        .map(|(_, _, ws)| ws.id().get())
+        .collect();
+    let (shared, own) = (ids[0], ids[1]);
+
+    let id = f.add_client();
+    for namespace in ["wallpaper".to_owned(), format!("wallpaper#workspace={own}")] {
+        let layer = f
+            .client(id)
+            .create_layer(None, Layer::Background, &namespace);
+        let surface = layer.surface.clone();
+        layer.set_configure_props(LayerConfigureProps {
+            anchor: Some(Anchor::Left | Anchor::Right | Anchor::Top | Anchor::Bottom),
+            exclusive_zone: Some(-1),
+            ..Default::default()
+        });
+        layer.commit();
+        f.roundtrip(id);
+
+        let layer = f.client(id).layer(&surface);
+        layer.attach_new_buffer();
+        layer.set_size(1920, 1080);
+        layer.ack_last_and_commit();
+        f.double_roundtrip(id);
+    }
+
+    let now = |f: &mut Fixture| {
+        f.niri().advance_animations();
+        f.niri().update_render_elements(None);
+        let output = f.niri_output(1);
+        let xray = &f.niri().output_state[&output].xray;
+        assert!(xray.buffers.own_background.is_empty());
+        assert!(xray.buffers.own_backdrop.contains_key(&own));
+        let pictures = &xray.pictures;
+        (
+            pictures.over_shared(),
+            [pictures.within(shared), pictures.within(own)],
+        )
+    };
+
+    f.niri().layout.switch_workspace(0, false);
+    assert_eq!(now(&mut f), (vec![], [0., 0.]));
+
+    // It follows the fingers.
+    let output = f.niri_output(1);
+    let layout = &mut f.niri().layout;
+    layout.workspace_switch_gesture_begin(&output, true);
+    layout.workspace_switch_gesture_update(100., Duration::ZERO, true);
+    let (over, within) = now(&mut f);
+    assert_eq!(within, [0., 0.]);
+    assert_eq!(over.len(), 1);
+    assert_eq!(over[0].0, own);
+    assert!(0. < over[0].1 && over[0].1 < 1., "{over:?}");
+    f.niri().layout.workspace_switch_gesture_end(Some(true));
+
+    f.niri().layout.switch_workspace(1, false);
+    assert_eq!(now(&mut f), (vec![(own, 1.)], [0., 0.]));
+
+    // In the overview, the other one shows what isn't behind it.
+    f.niri().layout.toggle_overview();
+    assert_eq!(now(&mut f), (vec![(own, 1.)], [1., 0.]));
+    f.niri().layout.switch_workspace(0, false);
+    assert_eq!(now(&mut f), (vec![], [0., 1.]));
 }

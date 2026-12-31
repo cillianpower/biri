@@ -71,13 +71,14 @@ vec4 postprocess(vec4 color) {
         color.rgb = clamp(color.rgb, 0.0, color.a);
     }
 
-    if (noise > 0.0) {
-        vec2 uv = gl_FragCoord.xy;
-        color.rgb += (hash12(uv) - 0.5) * noise;
-    }
-
     // Mix bg_color behind the texture (both premultiplied alpha).
     color = color + bg_color * (1.0 - color.a);
+
+    // Only as much as there is to see: several of these can be on top of each other.
+    if (noise > 0.0) {
+        vec2 uv = gl_FragCoord.xy;
+        color.rgb += (hash12(uv) - 0.5) * noise * color.a;
+    }
 
     return color * edge;
 }

@@ -216,6 +216,11 @@ layer-rule {
 }
 ```
 
+A surface can belong to one workspace, by ending its namespace in `#workspace=<id>` with the workspace id from the IPC.
+Within the backdrop such surfaces are drawn over the others while their workspace is there, and fade in and out as you switch.
+In the overview, a workspace shows its own part of the backdrop within its bounds when a different one is behind it.
+All of this needs a transparent [workspace background](./Configuration:-Layout.md#background-color).
+
 #### `focus-on-type-in-overview`
 
 <sup>Since: next release</sup>

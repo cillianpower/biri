@@ -2407,6 +2407,23 @@ impl<W: LayoutElement> Monitor<W> {
         }
     }
 
+    /// The workspaces in the middle of the screen, and how much each is there: one, or the two that
+    /// a switch is between.
+    pub fn workspaces_in_middle(&self) -> Vec<(WorkspaceId, f64)> {
+        // So close that there is nothing to see of the other.
+        const EPSILON: f64 = 0.001;
+
+        let last = self.workspaces.len().saturating_sub(1) as f64;
+        let idx = self.workspace_render_idx().clamp(0., last);
+        let share = idx.fract();
+        [(idx.floor(), 1. - share), (idx.floor() + 1., share)]
+            .into_iter()
+            .filter(|(_, share)| *share > EPSILON)
+            .filter_map(|(idx, share)| Some((self.workspaces.get(idx as usize)?.id(), share)))
+            .map(|(id, share)| (id, if share > 1. - EPSILON { 1. } else { share }))
+            .collect()
+    }
+
     pub fn workspaces_render_geo(&self) -> impl Iterator<Item = Rectangle<f64, Logical>> {
         self.workspaces_render_geo_at_zoom(self.overview_zoom())
     }

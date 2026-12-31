@@ -15,6 +15,7 @@ use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
+use crate::layer::BackdropPictures;
 use crate::render_helpers::background_effect::{AlphaMask, RenderParams, ALPHA_MASK_UNIT};
 use crate::render_helpers::effect_buffer::EffectBuffer;
 use crate::render_helpers::renderer::AsGlesFrame as _;
@@ -31,6 +32,8 @@ pub struct Xray {
     pub backdrop_color: Color32F,
     /// Geometry, background color and id of the visible workspaces.
     pub workspaces: Vec<(Rectangle<f64, Logical>, Color32F, u64)>,
+    /// Whose picture is in the backdrop.
+    pub pictures: BackdropPictures,
 }
 
 #[derive(Debug, Clone)]
@@ -40,6 +43,8 @@ pub struct XrayBuffers {
     /// Background of the workspaces that have a background layer of their own, by workspace id.
     pub own_background: HashMap<u64, TargetBuffers>,
     pub backdrop: TargetBuffers,
+    /// The backdrop as it is with one workspace's own layer in it, by workspace id.
+    pub own_backdrop: HashMap<u64, TargetBuffers>,
 }
 
 impl XrayBuffers {
@@ -49,11 +54,18 @@ impl XrayBuffers {
 
     /// Keeps own background buffers for exactly these workspaces.
     pub fn set_own_backgrounds(&mut self, ids: &[u64]) {
-        self.own_background.retain(|id, _| ids.contains(id));
+        Self::set_own(&mut self.own_background, ids);
+    }
+
+    /// Keeps own backdrop buffers for exactly these workspaces.
+    pub fn set_own_backdrops(&mut self, ids: &[u64]) {
+        Self::set_own(&mut self.own_backdrop, ids);
+    }
+
+    fn set_own(own: &mut HashMap<u64, TargetBuffers>, ids: &[u64]) {
+        own.retain(|id, _| ids.contains(id));
         for id in ids {
-            self.own_background
-                .entry(*id)
-                .or_insert_with(Self::new_target_buffers);
+            own.entry(*id).or_insert_with(Self::new_target_buffers);
         }
     }
 
@@ -63,10 +75,27 @@ impl XrayBuffers {
             .unwrap_or(&self.background)
     }
 
+    fn backdrop_for(&self, workspace_id: Option<u64>) -> &TargetBuffers {
+        workspace_id
+            .and_then(|id| self.own_backdrop.get(&id))
+            .unwrap_or(&self.backdrop)
+    }
+
+    /// All buffers, with the workspace that they are for, and whether they are of the backdrop.
+    pub fn with_workspaces(&self) -> impl Iterator<Item = (Option<u64>, bool, &TargetBuffers)> {
+        let own_background = self.own_background.iter();
+        let own_backdrop = self.own_backdrop.iter();
+        [
+            (None, false, &self.background),
+            (None, true, &self.backdrop),
+        ]
+        .into_iter()
+        .chain(own_background.map(|(id, buffers)| (Some(*id), false, buffers)))
+        .chain(own_backdrop.map(|(id, buffers)| (Some(*id), true, buffers)))
+    }
+
     fn all(&self) -> impl Iterator<Item = &TargetBuffers> {
-        [&self.background, &self.backdrop]
-            .into_iter()
-            .chain(self.own_background.values())
+        self.with_workspaces().map(|(_, _, buffers)| buffers)
     }
 
     /// All buffers for all render targets.
@@ -87,6 +116,7 @@ impl XrayBuffers {
         for buffers in [&mut self.background, &mut self.backdrop]
             .into_iter()
             .chain(self.own_background.values_mut())
+            .chain(self.own_backdrop.values_mut())
         {
             buffers[target as usize] = Rc::clone(&buffers[source as usize]);
         }
@@ -147,6 +177,7 @@ pub struct XrayElement {
     bg_color: Color32F,
     program: Option<GlesTexProgram>,
     alpha_mask: Option<XrayAlphaMask>,
+    alpha: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -163,9 +194,11 @@ impl Xray {
                 background: XrayBuffers::new_target_buffers(),
                 own_background: HashMap::new(),
                 backdrop: XrayBuffers::new_target_buffers(),
+                own_backdrop: HashMap::new(),
             },
             backdrop_color: Color32F::TRANSPARENT,
             workspaces: Vec::new(),
+            pictures: BackdropPictures::default(),
         }
     }
 
@@ -217,11 +250,15 @@ impl Xray {
             Some((m, mask.surface_tex.clone(), mask.threshold))
         });
 
-        let mut backdrop = self.buffers.backdrop[ctx.target as usize].borrow_mut();
-        let backdrop_geo = Rectangle::from_size(backdrop.logical_size());
+        let backdrop_size = self.buffers.backdrop[ctx.target as usize]
+            .borrow()
+            .logical_size();
+        let backdrop_geo = Rectangle::from_size(backdrop_size);
         let intersection_with_backdrop = backdrop_geo.intersection(geo_in_backdrop);
 
         let mut skip_backdrop = intersection_with_backdrop.is_none();
+        // What to draw of the backdrop, topmost first: whose, which part of the element, how much.
+        let mut backdrops = Vec::new();
 
         {
             let clip_geo_size = Vec2::new(clip_geo.size.w as f32, clip_geo.size.h as f32);
@@ -324,24 +361,53 @@ impl Xray {
                     bg_color: *bg_color,
                     program: program.clone(),
                     alpha_mask,
+                    alpha: 1.,
                 };
                 push(elem);
+
+                // In the overview, the workspace's own part of the backdrop.
+                let within = self.pictures.within(*ws_id);
+                if within > 0. && !bg_color.is_opaque() {
+                    backdrops.push((self.pictures.picture_of(*ws_id), crop, within));
+                    if within == 1. && ws_geo.contains_rect(geo_in_backdrop) {
+                        skip_backdrop = true;
+                    }
+                }
             }
         }
 
         // If the backdrop is fully covered by opaque background, we can skip it.
-        if skip_backdrop {
-            return;
+        if !skip_backdrop {
+            let mut covered = false;
+            for (ws_id, opacity) in self.pictures.over_shared() {
+                backdrops.push((Some(ws_id), geo_in_backdrop, opacity));
+                covered |= opacity == 1.;
+            }
+            if !covered {
+                backdrops.push((None, geo_in_backdrop, 1.));
+            }
         }
 
-        let prev = backdrop.commit();
-        if backdrop.prepare(ctx.renderer, blur) {
+        for (ws_id, crop, alpha) in backdrops {
+            let buffer = &self.buffers.backdrop_for(ws_id)[ctx.target as usize];
+            let mut backdrop = buffer.borrow_mut();
+            let prev = backdrop.commit();
+            if !backdrop.prepare(ctx.renderer, blur) {
+                continue;
+            }
             if backdrop.commit() != prev {
                 trace!("backdrop damaged");
             }
 
             let buf_size = backdrop.logical_size();
-            let src = geo_in_backdrop.to_buffer(backdrop.scale(), Transform::Normal, &buf_size);
+            let src = crop.to_buffer(backdrop.scale(), Transform::Normal, &buf_size);
+
+            let mut geometry = params.geometry;
+            if crop != geo_in_backdrop {
+                geometry =
+                    Rectangle::new(crop.loc - geo_in_backdrop.loc, crop.size).downscale(zoom);
+                geometry.loc += params.geometry.loc;
+            }
 
             let mut clip_geo_in_backdrop = Rectangle::new(clip_offset, clip_geo.size).upscale(zoom);
             clip_geo_in_backdrop.loc += geo_in_backdrop.loc;
@@ -368,9 +434,9 @@ impl Xray {
                 });
 
             let elem = XrayElement {
-                buffer: self.buffers.backdrop[ctx.target as usize].clone(),
+                buffer: buffer.clone(),
                 id: backdrop.id().clone(),
-                geometry: params.geometry,
+                geometry,
                 src,
                 subregion: params.subregion.clone(),
                 input_to_clip_geo,
@@ -385,6 +451,7 @@ impl Xray {
                 bg_color: self.backdrop_color,
                 program: program.clone(),
                 alpha_mask,
+                alpha,
             };
             push(elem);
         }
@@ -433,6 +500,10 @@ impl Element for XrayElement {
 
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
         self.geometry.to_physical_precise_round(scale)
+    }
+
+    fn alpha(&self) -> f32 {
+        self.alpha
     }
 
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
@@ -507,7 +578,7 @@ impl RenderElement<GlesRenderer> for XrayElement {
             // FIXME: opaque regions need to be filtered like damage.
             &[],
             Transform::Normal,
-            1.,
+            self.alpha,
             self.program.as_ref(),
             uniforms,
         );

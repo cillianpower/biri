@@ -207,6 +207,7 @@ impl MappedLayer {
         ns: Option<usize>,
         location: Point<f64, Logical>,
         xray_pos: XrayPos,
+        opacity: f32,
         push: &mut dyn FnMut(LayerSurfaceRenderElement<R>),
     ) {
         if ctx.target.should_hide(self.rules.block_out_from) {
@@ -214,7 +215,7 @@ impl MappedLayer {
         }
 
         let scale = Scale::from(self.scale);
-        let alpha = self.rules.opacity.unwrap_or(1.).clamp(0., 1.);
+        let alpha = self.rules.opacity.unwrap_or(1.).clamp(0., 1.) * opacity;
 
         let bob_offset = self.bob_offset();
         let location = location + bob_offset;
