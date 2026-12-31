@@ -6839,16 +6839,22 @@ impl Niri {
         for_backdrop: bool,
     ) -> impl Iterator<Item = (&'a MappedLayer, Rectangle<i32, Logical>)> {
         // LayerMap returns layers in reverse stacking order.
-        layer_map.layers_on(layer).rev().filter_map(move |surface| {
-            let mapped = self.mapped_layer_surfaces.get(surface)?;
+        let layers = move |of_workspace: bool| {
+            layer_map.layers_on(layer).rev().filter_map(move |surface| {
+                let mapped = self.mapped_layer_surfaces.get(surface)?;
 
-            if for_backdrop != mapped.place_within_backdrop() {
-                return None;
-            }
+                if for_backdrop != mapped.place_within_backdrop()
+                    || of_workspace != mapped.workspace_id().is_some()
+                {
+                    return None;
+                }
 
-            let geo = layer_map.layer_geometry(surface)?;
-            Some((mapped, geo))
-        })
+                let geo = layer_map.layer_geometry(surface)?;
+                Some((mapped, geo))
+            })
+        };
+        // What belongs to one workspace is above what all of them have, whichever was mapped last.
+        layers(true).chain(layers(false))
     }
 
     /// Layer surfaces to show when the session is locked.
