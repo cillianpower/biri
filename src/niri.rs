@@ -5756,9 +5756,11 @@ impl Niri {
             params,
             Some(BlurOptions::from(blur)),
             blur.noise as f32,
-            blur.saturation as f32,
-            blur.brightness as f32,
-            blur.contrast as f32,
+            // It fades into the picture it blurs, so it has that picture's colours and not the ones
+            // meant for behind windows.
+            1.,
+            1.,
+            1.,
             None,
         );
         Some(elem.with_edge_fade(fade))
