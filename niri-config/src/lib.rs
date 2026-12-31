@@ -767,7 +767,7 @@ mod tests {
     fn parse_pointer_light() {
         let light = do_parse("layout { gaps 8; }").layout.pointer_light;
         assert!(!light.on);
-        assert_eq!((light.radius, light.opacity), (180., 100.));
+        assert_eq!((light.radius, light.opacity), (64., 100.));
 
         let light = do_parse("layout { pointer-light { on; radius 90; inactive-opacity 25; }; }")
             .layout
@@ -2058,7 +2058,7 @@ mod tests {
                 },
                 pointer_light: PointerLight {
                     on: false,
-                    radius: 180.0,
+                    radius: 64.0,
                     opacity: 100.0,
                     inactive_opacity: 40.0,
                 },

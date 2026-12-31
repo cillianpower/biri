@@ -55,7 +55,7 @@ layout {
 
     pointer-light {
         // on
-        radius 180
+        radius 64
         opacity 100
         inactive-opacity 40
     }
@@ -651,7 +651,7 @@ layout {
         on
 
         // How far from the pointer it reaches, in logical pixels.
-        radius 180
+        radius 64
 
         // How opaque the border gets under the pointer, in percent:
         // the focused window's, and the others'.

@@ -303,7 +303,7 @@ impl Default for PointerLight {
     fn default() -> Self {
         Self {
             on: false,
-            radius: 180.,
+            radius: 64.,
             opacity: 100.,
             inactive_opacity: 40.,
         }
