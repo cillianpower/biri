@@ -152,6 +152,17 @@ fn egl_a_part_that_changes_is_all_that_is_damaged() {
             let size = texture.size();
             let damage = buffer.damage_since(blur, Some(commit)).unwrap();
 
+            // It is the same as one that is made from nothing.
+            let mut other = EffectBuffer::new();
+            other.update_size(Size::from((w, h)), Scale::from(1.));
+            other.update_blur_options(BlurOptions { passes, offset });
+            fill_with_square(&mut other, &pictures, (311., 207.));
+            let texture = render(&mut renderer, &mut other, blur);
+            assert!(
+                after == read(&mut renderer, &texture),
+                "{options:?}, blur: {blur}"
+            );
+
             let scale = f64::from(w) / f64::from(size.w);
             let mut changed = 0;
             for (i, (a, b)) in before.chunks(4).zip(after.chunks(4)).enumerate() {
@@ -212,7 +223,7 @@ fn egl_blur_from_half_size_looks_like_full_size() {
         let mut full = Blur::new(&mut renderer).unwrap();
         full.prepare_textures(|f, s| renderer.create_buffer(f, s), &sharp, OPTIONS)
             .unwrap();
-        let full = full.render(&mut renderer, &sharp, OPTIONS).unwrap();
+        let full = full.render(&mut renderer, &sharp, OPTIONS, None).unwrap();
         let full = read(&mut renderer, &full);
 
         let half = render(&mut renderer, &mut buffer, true);

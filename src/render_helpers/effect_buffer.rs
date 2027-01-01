@@ -35,6 +35,8 @@ pub struct EffectBuffer {
     ///
     /// When it needs to be blurred again, this field must be reset to `None`.
     blurred: Option<GlesTexture>,
+    /// Which commit of `half` was blurred last.
+    blurred_commit: Option<CommitCounter>,
     /// Blurring program, if available.
     blur: Option<Blur>,
 }
@@ -93,6 +95,7 @@ impl EffectBuffer {
             sharp: Contents::new(),
             half: Contents::new(),
             blurred: None,
+            blurred_commit: None,
             blur: None,
         }
     }
@@ -346,9 +349,15 @@ impl EffectBuffer {
         let blur = self.blur.as_mut().context("blur is missing")?;
         let mut guard = frame.renderer();
         let renderer = guard.as_mut();
+        let changed = self.half.damage.damage_since(self.blurred_commit);
+        let changed = changed.map(|rects| {
+            let rects = rects.iter().copied();
+            rects.reduce(Rectangle::merge).unwrap_or_default()
+        });
         let blurred = blur
-            .render(renderer, &offscreen.texture, options)
+            .render(renderer, &offscreen.texture, options, changed)
             .context("error rendering blur")?;
+        self.blurred_commit = Some(self.half.damage.current_commit());
         Ok(self.blurred.insert(blurred).clone())
     }
 }

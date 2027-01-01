@@ -139,7 +139,7 @@ impl DecorationLight {
                 emission.texture(),
                 options,
             )?;
-            let texture = blur.render(renderer, emission.texture(), options)?;
+            let texture = blur.render(renderer, emission.texture(), options, None)?;
             let texture_size = texture.size();
             let logical_size = emission.logical_size();
             // OffscreenBuffer may reuse a larger allocation; use its source rectangle only.

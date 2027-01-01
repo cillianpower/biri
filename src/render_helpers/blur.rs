@@ -7,7 +7,7 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::gles::{ffi, link_program, GlesError, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{ContextId, Renderer as _, Texture as _};
 use smithay::gpu_span_location;
-use smithay::utils::{Buffer, Size};
+use smithay::utils::{Buffer, Point, Rectangle, Size};
 
 use crate::render_helpers::shaders::Shaders;
 
@@ -20,6 +20,8 @@ pub struct Blur {
     ///
     /// Created lazily and stored here to avoid recreating blur textures frequently.
     textures: Vec<GlesTexture>,
+    /// Whether the textures have what the last `render` left in them.
+    rendered: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -127,6 +129,32 @@ impl BlurProgram {
     }
 }
 
+/// Where a part of a texture of `from` is in one of `to` with the same picture, with `margin` around it.
+fn grown_at(
+    mut part: Rectangle<i32, Buffer>,
+    margin: i32,
+    from: Size<i32, Buffer>,
+    to: Size<i32, Buffer>,
+) -> Rectangle<i32, Buffer> {
+    part.loc -= Point::from((margin, margin));
+    part.size += Size::from((2 * margin, 2 * margin));
+    let scale = to.to_f64() / from.to_f64();
+    let part = part.to_f64().upscale(scale).to_i32_up();
+    part.intersection(Rectangle::from_size(to))
+        .unwrap_or_default()
+}
+
+/// Draws only to a part of the texture that is bound, or to all of it.
+unsafe fn scissor(gl: &ffi::Gles2, part: Option<Rectangle<i32, Buffer>>) {
+    match part {
+        Some(part) => {
+            gl.Enable(ffi::SCISSOR_TEST);
+            gl.Scissor(part.loc.x, part.loc.y, part.size.w, part.size.h);
+        }
+        None => gl.Disable(ffi::SCISSOR_TEST),
+    }
+}
+
 impl Blur {
     pub fn new(renderer: &mut GlesRenderer) -> Option<Self> {
         let program = Shaders::get(renderer).blur.clone()?;
@@ -134,6 +162,7 @@ impl Blur {
             program,
             renderer_context_id: renderer.context_id(),
             textures: Vec::new(),
+            rendered: false,
         })
     }
 
@@ -189,6 +218,7 @@ impl Blur {
             let texture: GlesTexture =
                 create_texture(Fourcc::Abgr8888, size).context("error creating texture")?;
             self.textures.push(texture);
+            self.rendered = false;
         }
 
         // Drop any no longer needed textures.
@@ -197,11 +227,14 @@ impl Blur {
         Ok(())
     }
 
+    /// `changed` is where the source isn't what it was the last time, which was with the same options:
+    /// then only what shows of that is blurred again.
     pub fn render(
         &mut self,
         renderer: &mut GlesRenderer,
         source: &GlesTexture,
         options: BlurOptions,
+        changed: Option<Rectangle<i32, Buffer>>,
     ) -> anyhow::Result<GlesTexture> {
         let _span = tracy_client::span!("Blur::render");
         trace!("rendering blur");
@@ -232,6 +265,16 @@ impl Blur {
             output.is_unique_reference(),
             "output texture has a non-unique reference"
         );
+        let output_id = output.tex_id();
+
+        let changed = changed.filter(|_| self.rendered);
+        self.rendered = false;
+        // The steps down leave in their textures what the steps up put there. Around what is drawn again
+        // that is wrong, and it reaches inwards as far as the blur does. So the steps before the last one
+        // go that much further, and it all stays outside of what the last one draws.
+        let part = |reaches: i32, texture: &GlesTexture| {
+            changed.map(|rect| grown_at(rect, reaches * options.reach(), size, texture.size()))
+        };
 
         renderer.with_profiled_context(gpu_span_location!("Blur::render"), |gl| unsafe {
             while gl.GetError() != ffi::NO_ERROR {}
@@ -274,7 +317,10 @@ impl Blur {
                 gl.Uniform2f(program.uniform_half_pixel, 0.5 / w as f32, 0.5 / h as f32);
 
                 let src = src.tex_id();
+                let dst_texture = dst;
                 let dst = dst.tex_id();
+
+                scissor(gl, part(2, dst_texture));
 
                 trace!("drawing down {src} to {dst}");
                 gl.FramebufferTexture2D(
@@ -337,7 +383,11 @@ impl Blur {
                 gl.Uniform2f(program.uniform_half_pixel, 0.5 / src_w, 0.5 / src_h);
 
                 let src = src.tex_id();
+                let dst_texture = dst;
                 let dst = dst.tex_id();
+
+                let is_last = dst == output_id;
+                scissor(gl, part(if is_last { 1 } else { 2 }, dst_texture));
 
                 trace!("drawing up {src} to {dst}");
                 gl.FramebufferTexture2D(
@@ -366,6 +416,7 @@ impl Blur {
             }
 
             gl.DisableVertexAttribArray(program.attrib_vert as u32);
+            gl.Disable(ffi::SCISSOR_TEST);
 
             // The result is drawn larger than it is, and repeats unless told otherwise: its edges would
             // have something of the opposite ones.
@@ -378,6 +429,7 @@ impl Blur {
             gl.DeleteFramebuffers(fbos.len() as _, fbos.as_ptr());
         })?;
 
+        self.rendered = true;
         Ok(self.textures[0].clone())
     }
 }
