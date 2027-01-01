@@ -3431,7 +3431,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                         continue;
                     }
 
-                    let tile_pos = col_pos + tile_off + tile.render_offset();
+                    let tile_pos = self.map_point_out(col_pos + tile_off + tile.render_offset());
                     let tile_pos = tile_pos.to_physical_precise_round(scale).to_logical(scale);
                     let mut push = |elem: TileRenderElement<R>| push(elem.into());
                     if above_shadows {

@@ -9443,6 +9443,71 @@ fn view_gesture_can_center_single_column_on_both_axes() {
     }
 }
 
+/// The shadows drawn above other windows are around the tiles they belong to, on either axis.
+#[test]
+fn egl_shadows_above_other_windows_are_around_their_tiles_on_both_axes() {
+    use smithay::backend::renderer::element::Element as _;
+
+    use super::scrolling::ScrollingSpaceRenderElement;
+
+    let mut renderer = crate::tests::effect_buffer::renderer();
+    for axis in [MainAxis::Horizontal, MainAxis::Vertical] {
+        let mut options = Options::default();
+        options.layout.main_axis = axis;
+        options.layout.shadow.on = true;
+        options.layout.shadow.draw_above_other_windows = true;
+        options.layout.shadow.offset.x = FloatOrInt(0.);
+        options.layout.shadow.offset.y = FloatOrInt(0.);
+        let mut layout = check_ops_with_options(
+            options,
+            [
+                Op::AddOutput(1),
+                Op::AddWindow {
+                    params: TestWindowParams::new(1),
+                },
+                Op::AddWindow {
+                    params: TestWindowParams::new(2),
+                },
+                Op::Communicate(1),
+                Op::Communicate(2),
+                Op::CompleteAnimations,
+            ],
+        );
+        layout.update_render_elements(None);
+
+        let scrolling = layout.active_workspace().unwrap().scrolling();
+        let ctx = RenderCtx {
+            renderer: &mut renderer,
+            target: crate::render_helpers::RenderTarget::Output,
+            xray: None,
+            shader_time: 0.,
+        };
+        let mut shadows = Vec::new();
+        scrolling.render(
+            ctx,
+            XrayPos::default(),
+            true,
+            RenderLayer::Normal,
+            &mut |elem| {
+                if let ScrollingSpaceRenderElement::Tile(TileRenderElement::Shadow(elem)) = elem {
+                    shadows.push(elem.geometry(Scale::from(1.)).to_f64().to_logical(1.));
+                }
+            },
+        );
+        let shadows = shadows.into_iter().reduce(Rectangle::merge).unwrap();
+        let tiles = scrolling
+            .tiles_with_render_positions()
+            .map(|(tile, pos, _)| Rectangle::new(pos, tile.tile_size()))
+            .reduce(Rectangle::merge)
+            .unwrap();
+
+        let before = tiles.loc - shadows.loc;
+        let after = shadows.loc + shadows.size - (tiles.loc + tiles.size);
+        assert!(before.x > 0. && before.y > 0., "{axis:?}: {before:?}");
+        assert_eq!(before, after, "{axis:?}: {shadows:?} around {tiles:?}");
+    }
+}
+
 fn dialog_over_tiled(is_modal: bool) -> Layout<TestWindow> {
     let mut ops = vec![Op::AddOutput(1)];
     for id in 1..=3 {
