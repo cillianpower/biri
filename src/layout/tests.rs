@@ -5378,6 +5378,63 @@ fn new_workspaces_start_with_floating_hidden() {
 
 /// A floating window on workspace 0, a tiled window on workspace 1 and a focused sticky window
 /// (3), with floating windows hidden.
+/// With shadows above other windows, what is around a window is drawn apart from it.
+#[test]
+fn egl_nothing_around_a_window_hidden_from_a_screencast_is_in_it() {
+    use niri_config::{BlockOutFrom, BlockOutKind, BlockOutTarget};
+
+    use crate::render_helpers::RenderTarget;
+
+    let mut options = Options::default();
+    options.layout.border.off = false;
+    options.layout.shadow.on = true;
+    options.layout.shadow.draw_above_other_windows = true;
+    let mut layout = check_ops_with_options(
+        options,
+        [
+            Op::AddOutput(1),
+            Op::AddWindow {
+                params: TestWindowParams {
+                    rules: Some(ResolvedWindowRules {
+                        block_out_from: Some(BlockOutFrom {
+                            target: BlockOutTarget::Screencast,
+                            kind: BlockOutKind::Hide,
+                        }),
+                        ..Default::default()
+                    }),
+                    ..TestWindowParams::new(1)
+                },
+            },
+            Op::CompleteAnimations,
+        ],
+    );
+    layout.update_render_elements(None);
+
+    let mut renderer = crate::tests::effect_buffer::renderer();
+    for target in [
+        RenderTarget::Output,
+        RenderTarget::Screencast,
+        RenderTarget::ScreenCapture,
+    ] {
+        let ctx = RenderCtx {
+            renderer: &mut renderer,
+            target,
+            xray: None,
+            shader_time: 0.,
+        };
+        let mut drawn = 0;
+        layout.active_workspace().unwrap().scrolling().render(
+            ctx,
+            XrayPos::default(),
+            true,
+            RenderLayer::Normal,
+            &mut |_| drawn += 1,
+        );
+        let hidden = target == RenderTarget::Screencast;
+        assert_eq!(drawn == 0, hidden, "{target:?}: {drawn}");
+    }
+}
+
 fn hidden_sticky_setup() -> Layout<TestWindow> {
     let mut layout = check_ops([
         Op::AddOutput(0),

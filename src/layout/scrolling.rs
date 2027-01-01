@@ -3444,7 +3444,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                             &mut push,
                         );
                     } else {
-                        tile.render_shadow_separately(ctx.renderer, tile_pos, &mut push);
+                        tile.render_shadow_separately(ctx.r(), tile_pos, &mut push);
                     }
                 }
             }

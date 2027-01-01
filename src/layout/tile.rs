@@ -1461,7 +1461,9 @@ impl<W: LayoutElement> Tile<W> {
         focus_ring: bool,
         push: &mut dyn FnMut(TileRenderElement<R>),
     ) {
-        if !self.renders_shadow_separately() {
+        if !self.renders_shadow_separately()
+            || ctx.target.should_hide(self.window.rules().block_out_from)
+        {
             return;
         }
 
@@ -1525,16 +1527,19 @@ impl<W: LayoutElement> Tile<W> {
     /// Renders the shadow for the pass above all tiles, if this tile uses it.
     pub fn render_shadow_separately<R: NiriRenderer>(
         &self,
-        renderer: &mut R,
+        ctx: RenderCtx<R>,
         location: Point<f64, Logical>,
         push: &mut dyn FnMut(TileRenderElement<R>),
     ) {
-        if !self.renders_shadow_separately() || self.expanded_progress() >= 1. {
+        if !self.renders_shadow_separately()
+            || self.expanded_progress() >= 1.
+            || ctx.target.should_hide(self.window.rules().block_out_from)
+        {
             return;
         }
 
         self.shadow
-            .render(renderer, location + self.bob_offset(), &mut |elem| {
+            .render(ctx.renderer, location + self.bob_offset(), &mut |elem| {
                 push(elem.into())
             });
     }
