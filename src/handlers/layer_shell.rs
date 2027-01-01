@@ -8,6 +8,7 @@ use smithay::wayland::shell::wlr_layer::{
 };
 use smithay::wayland::shell::xdg::PopupSurface;
 
+use crate::layer::mapped::preferred_scale;
 use crate::layer::{MappedLayer, ResolvedLayerRules};
 use crate::niri::State;
 use crate::utils::{is_mapped, output_size, send_scale_transform};
@@ -213,7 +214,7 @@ impl State {
                         .initial_configure_sent
                 });
                 if !initial_configure_sent {
-                    let scale = output.current_scale();
+                    let scale = preferred_scale(layer.namespace(), output.current_scale());
                     let transform = output.current_transform();
                     with_states(surface, |data| {
                         send_scale_transform(surface, data, scale, transform);

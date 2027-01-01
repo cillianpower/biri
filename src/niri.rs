@@ -154,7 +154,7 @@ use crate::input::{
     TabletData,
 };
 use crate::ipc::server::IpcServer;
-use crate::layer::mapped::LayerSurfaceRenderElement;
+use crate::layer::mapped::{preferred_scale, LayerSurfaceRenderElement};
 use crate::layer::{BackdropPictures, MappedLayer};
 use crate::layout::pointer_light::is_near_reserved;
 use crate::layout::tile::TileRenderElement;
@@ -3997,6 +3997,7 @@ impl Niri {
         {
             let mut layer_map = layer_map_for_output(output);
             for layer in layer_map.layers() {
+                let scale = preferred_scale(layer.namespace(), scale);
                 layer.with_surfaces(|surface, data| {
                     send_scale_transform(surface, data, scale, transform);
                 });

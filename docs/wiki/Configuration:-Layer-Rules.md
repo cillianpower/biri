@@ -221,6 +221,10 @@ Within the backdrop such surfaces are drawn over the others while their workspac
 In the overview, a workspace shows its own part of the backdrop within its bounds when a different one is behind it.
 All of this needs a transparent [workspace background](./Configuration:-Layout.md#background-color).
 
+A surface can say that its picture is soft, like one of colours that flow into each other, with `#soft` in its namespace (`wallpaper#soft`, `wallpaper#soft#workspace=3`).
+It is then asked to draw at scale 1 on outputs with a higher one, and scaled up.
+For a moving wallpaper that is a lot less to draw, and looks the same.
+
 #### `focus-on-type-in-overview`
 
 <sup>Since: next release</sup>

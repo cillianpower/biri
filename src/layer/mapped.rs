@@ -3,6 +3,7 @@ use niri_config::{Config, LayerRule};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::Kind;
 use smithay::desktop::{LayerSurface, PopupKind, PopupManager};
+use smithay::output;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 use smithay::wayland::compositor::{remove_pre_commit_hook, HookId};
 use smithay::wayland::shell::wlr_layer::{ExclusiveZone, Layer};
@@ -366,6 +367,23 @@ impl Drop for MappedLayer {
     }
 }
 
+/// The scale to ask a layer surface to draw at, on an output with this scale.
+///
+/// A client can say in its namespace, with `#soft`, that its picture has nothing in it that a screen
+/// with a higher scale than 1 would show any sharper. A moving one costs a lot less at scale 1: its
+/// own drawing, and putting the screen together from it.
+pub fn preferred_scale(namespace: &str, output_scale: output::Scale) -> output::Scale {
+    if is_soft_from_namespace(namespace) && output_scale.fractional_scale() > 1. {
+        output::Scale::Integer(1)
+    } else {
+        output_scale
+    }
+}
+
+fn is_soft_from_namespace(namespace: &str) -> bool {
+    namespace.split('#').skip(1).any(|tag| tag == "soft")
+}
+
 fn workspace_id_from_namespace(namespace: &str) -> Option<u64> {
     let (_, id) = namespace.rsplit_once("#workspace=")?;
     id.parse().ok()
@@ -374,6 +392,22 @@ fn workspace_id_from_namespace(namespace: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soft_in_namespace() {
+        let scale = |name, scale| {
+            preferred_scale(name, output::Scale::Fractional(scale)).fractional_scale()
+        };
+        assert_eq!(scale("shell:name#soft", 1.5), 1.);
+        assert_eq!(scale("shell:name#soft#workspace=12", 2.), 1.);
+        assert_eq!(scale("shell:name#soft", 0.75), 0.75);
+        assert_eq!(scale("shell:name", 1.5), 1.5);
+        assert_eq!(scale("shell:soft#workspace=12", 1.5), 1.5);
+        assert_eq!(
+            workspace_id_from_namespace("shell:name#soft#workspace=12"),
+            Some(12)
+        );
+    }
 
     #[test]
     fn workspace_id_in_namespace() {
