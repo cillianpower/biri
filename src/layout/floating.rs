@@ -745,7 +745,10 @@ impl<W: LayoutElement> FloatingSpace<W> {
             tile_pos,
             blocker,
             anim,
-            self.options.animations.window_close.custom_shader_within_window,
+            self.options
+                .animations
+                .window_close
+                .custom_shader_within_window,
         );
         match res {
             Ok(closing) => {

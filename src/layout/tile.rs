@@ -6,7 +6,7 @@ use niri_config::utils::MergeWith as _;
 use niri_config::{Color, CornerRadius, GradientInterpolation};
 use niri_ipc::WindowLayout;
 use smithay::backend::renderer::element::{Element, Kind};
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
 use super::focus_ring::{FocusRing, FocusRingRenderElement};
@@ -1644,7 +1644,7 @@ impl<W: LayoutElement> Tile<W> {
                         let elem = ResizeRenderElement::new(
                             area,
                             scale,
-                            texture_from.clone(),
+                            (GlesTexture::clone(&texture_from.0), texture_from.1),
                             resize.snapshot.size,
                             (texture_current, texture_current_geo),
                             window_size,

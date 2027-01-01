@@ -185,6 +185,7 @@ use crate::render_helpers::shaders::{ProgramType, Shaders};
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::push_elements_from_surface_tree;
 use crate::render_helpers::texture::TextureBuffer;
+use crate::render_helpers::texture_pool;
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{
     encompassing_geo, popup_open, render_to_encompassing_texture, render_to_shm, render_to_texture,
@@ -4886,6 +4887,8 @@ impl Niri {
         // `update_panel_sources` only refreshes each content output's `PanelSource` once even
         // though `render()` may run for it more than once (e.g. a screencopy re-render).
         self.panel_frame.set(self.panel_frame.get().wrapping_add(1));
+
+        texture_pool::free_old();
 
         while let Some((output, _)) = self.output_state.iter().find(|(_, state)| {
             matches!(

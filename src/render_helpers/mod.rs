@@ -23,6 +23,7 @@ use solid_color::{SolidColorBuffer, SolidColorRenderElement};
 
 use self::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use self::texture::{TextureBuffer, TextureRenderElement};
+use self::texture_pool::PooledTexture;
 use crate::render_helpers::renderer::AsGlesRenderer;
 use crate::render_helpers::xray::Xray;
 
@@ -58,6 +59,7 @@ pub mod snapshot;
 pub mod solid_color;
 pub mod surface;
 pub mod texture;
+pub mod texture_pool;
 pub mod xray;
 
 /// A rendering context.
@@ -220,6 +222,32 @@ pub fn copy_framebuffer(
     fourcc: Fourcc,
 ) -> Result<GlesMapping, GlesError> {
     renderer.copy_framebuffer(target, Rectangle::from_size(target.size()), fourcc)
+}
+
+/// Like `render_to_encompassing_texture()`, for a picture that is needed for a moment only.
+pub fn render_to_pooled_texture(
+    renderer: &mut GlesRenderer,
+    scale: Scale<f64>,
+    elements: &[impl RenderElement<GlesRenderer>],
+) -> anyhow::Result<(PooledTexture, Rectangle<i32, Physical>)> {
+    let _span = tracy_client::span!();
+
+    let geo = encompassing_geo(scale, elements.iter());
+    let elements = elements.iter().rev().map(|ele| {
+        RelocateRenderElement::from_element(ele, geo.loc.upscale(-1), Relocate::Relative)
+    });
+
+    let size = geo.size.to_logical(1).to_buffer(1, Transform::Normal);
+    let mut texture = PooledTexture::new(renderer, size).context("error creating texture")?;
+    {
+        let mut target = renderer
+            .bind(&mut *texture)
+            .context("error binding texture")?;
+        let transform = Transform::Normal;
+        let _sync = render_elements(renderer, &mut target, geo.size, scale, transform, elements)?;
+    }
+
+    Ok((texture, geo))
 }
 
 pub fn render_to_encompassing_texture(

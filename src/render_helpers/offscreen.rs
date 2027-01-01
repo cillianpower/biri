@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 
 use anyhow::Context as _;
-use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
 use smithay::backend::renderer::element::{
@@ -13,13 +12,14 @@ use smithay::backend::renderer::utils::{
     CommitCounter, DamageBag, DamageSet, DamageSnapshot, OpaqueRegions,
 };
 use smithay::backend::renderer::{
-    Bind as _, Color32F, ContextId, Frame as _, Offscreen as _, Renderer, Texture as _,
+    Bind as _, Color32F, ContextId, Frame as _, Renderer, Texture as _,
 };
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
 use super::encompassing_geo;
 use super::renderer::AsGlesFrame as _;
+use super::texture_pool::PooledTexture;
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 
 /// Buffer for offscreen rendering.
@@ -36,7 +36,7 @@ pub struct OffscreenBuffer {
 #[derive(Debug)]
 struct Inner {
     /// The texture with offscreened contents.
-    texture: GlesTexture,
+    texture: PooledTexture,
     /// Id of the renderer context that the texture comes from.
     renderer_context_id: ContextId<GlesTexture>,
     /// Scale of the texture.
@@ -138,9 +138,8 @@ impl OffscreenBuffer {
             let span = tracy_client::span!("creating offscreen buffer");
             span.emit_text(reason);
 
-            let texture: GlesTexture = renderer
-                .create_buffer(Fourcc::Abgr8888, src_size)
-                .context("error creating texture")?;
+            let texture =
+                PooledTexture::new(renderer, src_size).context("error creating texture")?;
 
             let buffer_size = src_size.to_logical(1, Transform::Normal).to_physical(1);
             let damage = OutputDamageTracker::new(buffer_size, scale, Transform::Normal);
@@ -169,7 +168,7 @@ impl OffscreenBuffer {
         }
 
         let res = {
-            let mut target = renderer.bind(&mut inner.texture)?;
+            let mut target = renderer.bind(&mut *inner.texture)?;
             inner
                 .damage
                 .render_output(renderer, &mut target, 1, &elements, Color32F::TRANSPARENT)
@@ -192,7 +191,7 @@ impl OffscreenBuffer {
 
         let elem = OffscreenRenderElement {
             id: self.id.clone(),
-            texture: inner.texture.clone(),
+            texture: GlesTexture::clone(&inner.texture),
             renderer_context_id: inner.renderer_context_id.clone(),
             scale,
             damage: inner.outer_damage.snapshot(),

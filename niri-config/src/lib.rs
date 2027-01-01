@@ -792,7 +792,10 @@ mod tests {
     #[test]
     fn parse_overview_edge_blur() {
         assert_eq!(do_parse("overview { zoom 0.4; }").overview.edge_blur, 0.);
-        assert_eq!(do_parse("overview { edge-blur 48; }").overview.edge_blur, 48.);
+        assert_eq!(
+            do_parse("overview { edge-blur 48; }").overview.edge_blur,
+            48.
+        );
     }
 
     #[test]

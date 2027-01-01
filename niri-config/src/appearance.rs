@@ -1186,7 +1186,14 @@ impl MergeWith<BlurPart> for Blur {
         }
 
         merge_clone!((self, part), passes);
-        merge!((self, part), offset, noise, saturation, brightness, contrast);
+        merge!(
+            (self, part),
+            offset,
+            noise,
+            saturation,
+            brightness,
+            contrast
+        );
     }
 }
 

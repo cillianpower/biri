@@ -7,7 +7,9 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::{Element as _, Kind, RenderElement};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
-use smithay::backend::renderer::{Bind as _, Color32F, ExportMem as _, ImportMem as _, Offscreen};
+use smithay::backend::renderer::{
+    Bind as _, Color32F, ExportMem as _, Frame as _, ImportMem as _, Offscreen, Renderer as _,
+};
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
 use super::effect_buffer::renderer;
@@ -17,6 +19,7 @@ use crate::layout::opening_window::OpenAnimation;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::snapshot::RenderSnapshot;
 use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
+use crate::render_helpers::texture_pool::{self, PooledTexture};
 use crate::render_helpers::{shaders, RenderCtx, RenderTarget};
 use crate::utils::transaction::TransactionBlocker;
 
@@ -246,4 +249,73 @@ fn egl_closing_needs_no_blocked_out_picture_without_a_rule() {
     let mut renderer = renderer();
     let (closing, _clock) = try_closing(&mut renderer, Point::default(), false, vec![]);
     closing.unwrap();
+}
+
+/// A texture is taken again once nobody uses it, and not before.
+#[test]
+fn egl_textures_wait_for_their_next_use() {
+    let mut renderer = renderer();
+    texture_pool::clear();
+    let mut make = |w, h| PooledTexture::new(&mut renderer, Size::from((w, h))).unwrap();
+
+    let first = make(400, 300);
+    let id = first.tex_id();
+    let used: GlesTexture = GlesTexture::clone(&first);
+    drop(first);
+    assert_eq!(texture_pool::waiting(), 1);
+    // Something still draws it.
+    let second = make(400, 300);
+    assert_ne!(second.tex_id(), id);
+    drop(used);
+    // Another size is another texture.
+    let third = make(401, 300);
+    assert_ne!(third.tex_id(), id);
+    let fourth = make(400, 300);
+    assert_eq!(fourth.tex_id(), id);
+    assert_eq!(texture_pool::waiting(), 0);
+
+    // Small ones aren't worth it, and they never take more than 128 MiB.
+    drop(make(20, 20));
+    assert_eq!(texture_pool::waiting(), 0);
+    let big: Vec<_> = (0..6).map(|i| make(3840, 2160 + i)).collect();
+    drop(big);
+    assert_eq!(texture_pool::waiting(), 4);
+    texture_pool::clear();
+}
+
+/// What was in a texture before doesn't show in what is drawn to it next.
+#[test]
+fn egl_nothing_is_left_of_the_window_before() {
+    let mut renderer = renderer();
+    let scale = Scale::from(SCALE);
+    shaders::set_custom_close_program(&mut renderer, Some(SHADER));
+    let view = Rectangle::from_size(Size::from((240., 200.)));
+    let mut dirty = false;
+    let mut closed = || {
+        texture_pool::clear();
+        if dirty {
+            // As large as the closing window's, and all red.
+            let size = window(&mut renderer).geometry(scale).size;
+            let size = size.to_logical(1).to_buffer(1, Transform::Normal);
+            let mut texture = PooledTexture::new(&mut renderer, size).unwrap();
+            let mut target = renderer.bind(&mut *texture).unwrap();
+            let size = Size::from((size.w, size.h));
+            let mut frame = renderer
+                .render(&mut target, size, Transform::Normal)
+                .unwrap();
+            let red = Color32F::new(1., 0., 0., 1.);
+            frame.clear(red, &[Rectangle::from_size(size)]).unwrap();
+            let _ = frame.finish().unwrap();
+            drop(target);
+            drop(texture);
+            assert_eq!(texture_pool::waiting(), 1);
+        }
+        let (closing, _clock) = closing(&mut renderer, Point::from((60., 40.)), true);
+        assert_eq!(texture_pool::waiting(), 0);
+        dirty = true;
+        let element = closing.render(ctx(&mut renderer), view, scale).unwrap();
+        draw(&mut renderer, &element).0
+    };
+    let (clean, reused) = (closed(), closed());
+    same(&clean, &reused);
 }

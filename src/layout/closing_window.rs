@@ -5,7 +5,6 @@ use std::rc::Rc;
 use anyhow::Context as _;
 use glam::{Mat3, Vec2};
 use niri_config::BlockOutFrom;
-use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::utils::{
     Relocate, RelocateRenderElement, RescaleRenderElement,
 };
@@ -23,11 +22,15 @@ use crate::render_helpers::shader_element::ShaderRenderElement;
 use crate::render_helpers::shaders::{mat3_uniform, ProgramType, Shaders};
 use crate::render_helpers::snapshot::RenderSnapshot;
 use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
-use crate::render_helpers::{render_to_encompassing_texture, RenderCtx, RenderTarget};
+use crate::render_helpers::texture_pool::PooledTexture;
+use crate::render_helpers::{render_to_pooled_texture, RenderCtx, RenderTarget};
 use crate::utils::transaction::TransactionBlocker;
 
 #[derive(Debug)]
 pub struct ClosingWindow {
+    /// The textures of the buffers below, kept for the next window once this one is gone.
+    _textures: Vec<PooledTexture>,
+
     /// Contents of the window.
     buffer: TextureBuffer<GlesTexture>,
 
@@ -112,23 +115,19 @@ impl ClosingWindow {
     ) -> anyhow::Result<Self> {
         let _span = tracy_client::span!("ClosingWindow::new");
 
+        let mut textures = Vec::new();
         let mut render_to_texture = |elements: Vec<E>| -> anyhow::Result<_> {
-            let (texture, _sync_point, geo) = render_to_encompassing_texture(
-                renderer,
-                scale,
-                Transform::Normal,
-                Fourcc::Abgr8888,
-                &elements,
-            )
-            .context("error rendering to texture")?;
+            let (texture, geo) = render_to_pooled_texture(renderer, scale, &elements)
+                .context("error rendering to texture")?;
 
             let buffer = TextureBuffer::from_texture(
                 renderer,
-                texture,
+                GlesTexture::clone(&texture),
                 scale,
                 Transform::Normal,
                 Vec::new(),
             );
+            textures.push(texture);
 
             let offset = geo.loc.to_f64().to_logical(scale);
 
@@ -154,6 +153,7 @@ impl ClosingWindow {
             .context("error rendering blocked-out contents")?;
 
         Ok(Self {
+            _textures: textures,
             buffer,
             buffer_with_blocked_out_bg,
             blocked_out_buffer,
