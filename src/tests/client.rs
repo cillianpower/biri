@@ -124,6 +124,8 @@ pub struct Seat {
 
 #[derive(Debug)]
 pub struct Surface {
+    /// The outputs the compositor says it is on.
+    pub outputs: Vec<WlOutput>,
     pub keyboard_events_received: Vec<KeyboardEvent>,
     pub keyboard_events_looked_at: usize,
 }
@@ -352,6 +354,12 @@ impl Client {
         self.state.layer(surface)
     }
 
+    /// The names of the outputs the compositor says a surface is on.
+    pub fn outputs_of(&self, surface: &WlSurface) -> Vec<&str> {
+        let outputs = &self.state.surfaces[surface].outputs;
+        outputs.iter().map(|o| &*self.state.outputs[o]).collect()
+    }
+
     pub fn output(&mut self, name: &str) -> WlOutput {
         self.state
             .outputs
@@ -370,6 +378,7 @@ impl State {
         self.surfaces.insert(
             surface.clone(),
             Surface {
+                outputs: Vec::new(),
                 keyboard_events_received: Vec::new(),
                 keyboard_events_looked_at: 0,
             },
@@ -978,16 +987,22 @@ wayland_client::delegate_noop!(State: ZwlrVirtualPointerV1);
 
 impl Dispatch<WlSurface, ()> for State {
     fn event(
-        _state: &mut Self,
-        _proxy: &WlSurface,
+        state: &mut Self,
+        surface: &WlSurface,
         event: <WlSurface as wayland_client::Proxy>::Event,
         _data: &(),
         _conn: &Connection,
         _qhandle: &QueueHandle<Self>,
     ) {
         match event {
-            wl_surface::Event::Enter { .. } => (),
-            wl_surface::Event::Leave { .. } => (),
+            wl_surface::Event::Enter { output } => {
+                let outputs = &mut state.surfaces.get_mut(surface).unwrap().outputs;
+                outputs.push(output);
+            }
+            wl_surface::Event::Leave { output } => {
+                let outputs = &mut state.surfaces.get_mut(surface).unwrap().outputs;
+                outputs.retain(|o| *o != output);
+            }
             wl_surface::Event::PreferredBufferScale { .. } => (),
             wl_surface::Event::PreferredBufferTransform { .. } => (),
             _ => unreachable!(),

@@ -1133,6 +1133,7 @@ impl<W: LayoutElement> Layout<W> {
 
                     let primary = &mut monitors[primary_idx];
                     for tile in sticky_tiles {
+                        primary.enter_output_for_window(tile.window());
                         primary.add_sticky_tile(tile, false);
                     }
 

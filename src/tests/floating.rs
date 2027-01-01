@@ -3,6 +3,8 @@ use insta::assert_snapshot;
 use niri_config::Config;
 use niri_ipc::SizeChange;
 use smithay::utils::Point;
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::fractional_scale::with_fractional_scale;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
@@ -1363,4 +1365,52 @@ fn repeated_size_request() {
         f.client(id).window(&surface).format_recent_configures(),
         @""
     );
+}
+
+/// A sticky window is on no workspace, which is what tells other windows about their output.
+#[test]
+fn sticky_window_hears_which_output_it_is_on_and_its_scale() {
+    let config = r#"
+        output "headless-2" { scale 1.5; }
+        window-rule { open-sticky true; }
+    "#;
+    let mut f = Fixture::with_config(Config::parse_mem(config).unwrap());
+    f.add_output(1, (1920, 1080));
+    f.add_output(2, (1920, 1080));
+
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.set_size(100, 100);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let told = |f: &mut Fixture| {
+        f.double_roundtrip(id);
+        let mapped = f.niri().layout.windows().next().unwrap().1;
+        let scale = with_states(mapped.toplevel().wl_surface(), |states| {
+            with_fractional_scale(states, |scale| scale.preferred_scale())
+        });
+        (f.client(id).outputs_of(&surface).join(" "), scale)
+    };
+    let opened = told(&mut f);
+
+    let scale = niri_ipc::ScaleToSet::Specific(2.);
+    let action = niri_ipc::OutputAction::Scale { scale };
+    f.niri_state()
+        .apply_transient_output_config("headless-1", action);
+    let scaled = told(&mut f);
+
+    let output = f.niri_output(1);
+    f.niri().remove_output(&output);
+    let moved = told(&mut f);
+
+    let on = |output: &str, scale| (output.to_owned(), Some(scale));
+    assert_eq!(opened, on("headless-1", 1.));
+    assert_eq!(scaled, on("headless-1", 2.));
+    assert_eq!(moved, on("headless-2", 1.5));
 }

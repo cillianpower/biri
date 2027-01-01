@@ -445,6 +445,9 @@ impl<W: LayoutElement> Monitor<W> {
         for ws in &mut self.workspaces {
             ws.set_output(None);
         }
+        for tile in self.sticky.tiles() {
+            tile.window().output_leave(&self.output);
+        }
 
         (self.workspaces, self.sticky.into_tiles())
     }
@@ -786,6 +789,7 @@ impl<W: LayoutElement> Monitor<W> {
 
             let activate =
                 activate.map_smart(|| !self.active_workspace_ref().is_active_pending_fullscreen());
+            self.enter_output_for_window(tile.window());
             self.sticky.add_tile(tile, activate);
             if activate {
                 self.active_space = ActiveSpace::Sticky;
@@ -808,6 +812,12 @@ impl<W: LayoutElement> Monitor<W> {
             None,
             force_unhide_workspace,
         );
+    }
+
+    /// Tells a sticky window which output it is on; other windows hear it from their workspace.
+    pub(super) fn enter_output_for_window(&self, window: &W) {
+        window.set_preferred_scale_transform(self.scale, self.output.current_transform());
+        window.output_enter(&self.output);
     }
 
     pub fn add_sticky_tile(&mut self, mut tile: Tile<W>, activate: bool) {
@@ -2026,6 +2036,10 @@ impl<W: LayoutElement> Monitor<W> {
             self.scale.fractional_scale(),
             self.options.clone(),
         );
+        for tile in self.sticky.tiles() {
+            let transform = self.output.current_transform();
+            (tile.window()).set_preferred_scale_transform(self.scale, transform);
+        }
 
         for ws in &mut self.workspaces {
             ws.update_output_size();
