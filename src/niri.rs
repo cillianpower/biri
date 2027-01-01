@@ -763,6 +763,9 @@ pub struct PanelSource {
     /// only recreates on GROWTH: without this, a SHRINK would leave stale content in a sub-rect
     /// of an oversized allocation while the panel samples the full texture.
     last_extent: Option<Rectangle<f64, Logical>>,
+    /// Who the published `elem` was drawn for. A window that is blocked out of a screencast is in
+    /// one and not in the other.
+    last_target: Option<RenderTarget>,
 }
 
 impl Default for PanelSource {
@@ -775,6 +778,7 @@ impl Default for PanelSource {
             // bumped to 1 before the first `redraw_queued_outputs` cycle even begins iterating.
             frame: 0,
             last_extent: None,
+            last_target: None,
         }
     }
 }
@@ -6708,7 +6712,9 @@ impl Niri {
 
             // Idempotent within one redraw cycle: the prepass may be reached more than once
             // (e.g. a screencopy re-render of the same or a different host).
-            if state.panel_source.borrow().frame == frame {
+            let prev_target = state.panel_source.borrow().last_target;
+            let target_changed = prev_target != Some(ctx.target);
+            if !target_changed && state.panel_source.borrow().frame == frame {
                 continue;
             }
 
@@ -6744,10 +6750,13 @@ impl Niri {
                 }
                 None => true,
             };
-            if extent_changed {
+            // The two buffers know what changed since each was last drawn, which is no good when
+            // another target's picture was published in between: start over.
+            if extent_changed || target_changed {
                 let mut source = state.panel_source.borrow_mut();
                 source.clear();
                 source.last_extent = Some(view_box);
+                source.last_target = Some(ctx.target);
                 drop(source);
                 for buf in &state.panel_offscreen {
                     buf.clear();
@@ -6875,7 +6884,11 @@ impl Niri {
                         // `host`'s next unrelated redraw. Deferred via a flag — see the doc on
                         // `OutputState::panel_redraw_pending` for why this can't call
                         // `queue_redraw` directly from here.
-                        host_state.panel_redraw_pending.set(true);
+                        // Not when it's drawn anew for another target: with a screencast on,
+                        // that happens in each frame, and would go on for ever.
+                        if !target_changed {
+                            host_state.panel_redraw_pending.set(true);
+                        }
                     }
                 }
                 Err(err) => {

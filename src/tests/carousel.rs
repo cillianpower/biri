@@ -1,7 +1,10 @@
 use niri_config::Config;
-use smithay::utils::Point;
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::utils::{Point, Scale, Transform};
 
 use super::*;
+use crate::render_helpers::{render_to_vec, RenderCtx, RenderTarget};
 
 fn setup(warp: bool) -> (Fixture, (f64, f64)) {
     let input = if warp {
@@ -166,4 +169,43 @@ fn carousel_click_moves_pointer_to_selected_output() {
         .unwrap()
         .to_f64()
         .contains(location));
+}
+
+#[test]
+fn egl_a_window_hidden_from_a_screencast_is_hidden_on_its_panel_too() {
+    let (mut f, _) = setup(false);
+    let rule = Config::parse_mem(r#"window-rule { block-out-from "screencast"; }"#).unwrap();
+    f.niri().config.borrow_mut().window_rules = rule.window_rules;
+    f.niri().recompute_window_rules();
+    let host = f.niri_output(1);
+    f.niri_complete_animations();
+
+    let mut renderer = effect_buffer::renderer();
+    let mut look = |f: &mut Fixture, target| {
+        let niri = f.niri();
+        niri.update_render_elements(None);
+        let ctx = RenderCtx {
+            renderer: &mut renderer,
+            target,
+            xray: None,
+            shader_time: 0.,
+        };
+        let elements = niri.render_to_vec::<GlesRenderer>(ctx, &host, false);
+        render_to_vec(
+            &mut renderer,
+            (1920, 1080).into(),
+            Scale::from(1.),
+            Transform::Normal,
+            Fourcc::Abgr8888,
+            elements.iter().rev(),
+        )
+        .unwrap()
+    };
+
+    let screen = look(&mut f, RenderTarget::Output);
+    let cast = look(&mut f, RenderTarget::Screencast);
+    assert!(screen != cast, "the window is in the screencast");
+    // And the black box isn't on the screen.
+    assert!(screen == look(&mut f, RenderTarget::Output));
+    assert!(cast == look(&mut f, RenderTarget::Screencast));
 }
