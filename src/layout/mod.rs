@@ -4815,6 +4815,11 @@ impl<W: LayoutElement> Layout<W> {
 
         mon.add_sticky_tile(removed.tile, target_is_active);
 
+        // That may have been the only window of its workspace.
+        if mon.workspace_switch.is_none() {
+            mon.clean_up_workspaces();
+        }
+
         if target_is_active {
             *active_monitor_idx = mon_idx;
         }

@@ -2177,6 +2177,27 @@ fn toggle_sticky_restores_window_to_original_workspace() {
 }
 
 #[test]
+fn making_the_only_window_of_another_workspace_sticky_removes_that_workspace() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::FocusWorkspace(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        Op::CompleteAnimations,
+    ]);
+    assert_eq!(layout.workspaces().count(), 3);
+
+    layout.toggle_window_sticky(Some(&1));
+    layout.verify_invariants();
+    assert!(layout.is_sticky_window(&1));
+    assert_eq!(layout.workspaces().count(), 2);
+}
+
+#[test]
 fn workspace_switch_gesture_clamps_to_visible_region() {
     // Minimized from a CI proptest run: hide the active (named) workspace, then a touchpad
     // workspace-switch gesture with a large delta — the gesture must clamp to the visible
