@@ -7200,6 +7200,25 @@ fn overview_zoom_persists_across_close() {
 }
 
 #[test]
+fn overview_zoom_follows_the_config() {
+    let mut layout = check_ops([Op::AddOutput(1)]);
+    let zoom = |layout: &Layout<TestWindow>| {
+        let mon = layout.active_monitor_ref().unwrap();
+        mon.overview_zoom_target()
+    };
+    let mut config = Config::default();
+    config.overview.zoom = 0.3;
+    layout.update_config(&config);
+    assert_eq!(zoom(&layout), 0.3);
+
+    // One that was set since stays when something else in the config changes.
+    layout.set_overview_zoom_for_test(0.7);
+    config.layout.gaps = 3.;
+    layout.update_config(&config);
+    assert_eq!(zoom(&layout), 0.7);
+}
+
+#[test]
 fn zoom_target_unclamped_without_consolidated_carousel() {
     let mut layout = Layout::<TestWindow>::default();
 

@@ -1983,8 +1983,15 @@ impl<W: LayoutElement> Monitor<W> {
         self.insert_hint_element
             .update_config(options.layout.insert_hint);
 
+        let zoom = options.overview.zoom;
+        let zoom_changed = self.options.overview.zoom != zoom;
+
         self.base_options = base_options;
         self.options = options;
+
+        if zoom_changed {
+            self.set_zoom_target_no_anim(zoom);
+        }
     }
 
     pub fn update_layout_config(&mut self, layout_config: Option<niri_config::LayoutPart>) -> bool {
