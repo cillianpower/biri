@@ -648,7 +648,7 @@ impl RenderElement<GlesRenderer> for XrayElement {
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
-        _opaque_regions: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
         let mut buffer = self.buffer.borrow_mut();
@@ -706,8 +706,8 @@ impl RenderElement<GlesRenderer> for XrayElement {
             src,
             dst,
             damage,
-            // FIXME: opaque regions need to be filtered like damage.
-            &[],
+            // None with a subregion: they would need to be filtered like the damage.
+            opaque_regions,
             Transform::Normal,
             self.alpha,
             self.program.as_ref(),
