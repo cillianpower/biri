@@ -2592,30 +2592,23 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn window_under(&self, pos_within_output: Point<f64, Logical>) -> Option<(&W, HitType)> {
-        let (ws, geo) = self.workspace_under(pos_within_output)?;
-
         let in_overview = self.overview_progress.is_some();
         let zoom = self.overview_zoom();
-        let pos_within_workspace = if in_overview {
-            (pos_within_output - geo.loc).downscale(zoom)
-        } else {
-            pos_within_output - geo.loc
-        };
 
+        // Sticky windows are drawn once, over all workspaces, from the corner of the output.
         if let Some((win, hit)) = self
             .sticky_visible()
-            .then(|| self.sticky.window_under(pos_within_workspace))
+            .then(|| self.sticky.window_under(pos_within_output.downscale(zoom)))
             .flatten()
         {
-            let hit = if in_overview {
-                hit.to_activate()
-            } else {
-                hit.offset_win_pos(geo.loc)
-            };
+            let hit = if in_overview { hit.to_activate() } else { hit };
             return Some((win, hit));
         }
 
+        let (ws, geo) = self.workspace_under(pos_within_output)?;
+
         if in_overview {
+            let pos_within_workspace = (pos_within_output - geo.loc).downscale(zoom);
             let (win, hit) = ws.window_under(pos_within_workspace)?;
             // During the overview animation, we cannot do input hits because we cannot really
             // represent scaled windows properly.
@@ -2668,16 +2661,16 @@ impl<W: LayoutElement> Monitor<W> {
             return None;
         }
 
-        let (ws, geo) = self.workspace_under(pos_within_output)?;
-        let pos_within_workspace = pos_within_output - geo.loc;
         if let Some(edges) = self
             .sticky_visible()
-            .then(|| self.sticky.resize_edges_under(pos_within_workspace))
+            .then(|| self.sticky.resize_edges_under(pos_within_output))
             .flatten()
         {
             return Some(edges);
         }
-        ws.resize_edges_under(pos_within_workspace)
+
+        let (ws, geo) = self.workspace_under(pos_within_output)?;
+        ws.resize_edges_under(pos_within_output - geo.loc)
     }
 
     pub(super) fn insert_position(

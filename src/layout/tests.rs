@@ -5525,6 +5525,38 @@ fn a_new_window_takes_the_focus_from_a_sticky_one() {
 }
 
 #[test]
+fn sticky_windows_are_hit_where_they_are_drawn() {
+    let mut layout = hidden_sticky_setup();
+    check_ops_on_layout(&mut layout, [Op::UnhideFloatingWindows]);
+
+    // Half way from one workspace to the other they stand still.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::CompleteAnimations,
+            Op::FocusWorkspace(0),
+            Op::AdvanceAnimations { msec_delta: 50 },
+        ],
+    );
+    assert!(layout.are_animations_ongoing(None));
+    assert!(sticky_window_hit(&layout));
+
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations, Op::ToggleOverview]);
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations]);
+    let mon = layout.active_monitor_ref().unwrap();
+    let hit =
+        |pos: Point<f64, Logical>| mon.window_under(pos).is_some_and(|(win, _)| win.id() == &3);
+    let (tile, pos) = mon.sticky.tiles_with_render_positions().next().unwrap();
+    let end = pos + tile.tile_size().to_point();
+    let zoom = mon.overview_zoom();
+    assert_eq!(zoom, 0.5);
+    assert!(hit((pos + Point::from((2., 2.))).upscale(zoom)));
+    assert!(hit((end - Point::from((2., 2.))).upscale(zoom)));
+    assert!(!hit((pos - Point::from((2., 2.))).upscale(zoom)));
+    assert!(!hit((end + Point::from((2., 2.))).upscale(zoom)));
+}
+
+#[test]
 fn hide_floating_windows_hides_sticky_windows() {
     let layout = hidden_sticky_setup();
     assert_eq!(floating_visible_per_workspace(&layout), [false, false]);
