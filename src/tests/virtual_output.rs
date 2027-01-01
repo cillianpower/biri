@@ -1,3 +1,6 @@
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
 use super::*;
 
 #[test]
@@ -179,4 +182,42 @@ fn touch_input_targets_virtual_output_when_focused() {
     // touch should follow the active output (which may be virtual).
     let touch_output = f.niri().output_for_touch().unwrap().clone();
     assert_eq!(touch_output, virt);
+}
+
+/// A client that draws whenever it may does so as often as the output says it refreshes.
+#[test]
+fn virtual_output_sends_one_frame_callback_per_refresh() {
+    let mut f = Fixture::new();
+    let state = f.niri_state();
+    state
+        .backend
+        .create_virtual_output(&mut state.niri, 1920, 1080, 10, None)
+        .unwrap();
+
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.set_size(100, 100);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let start = Instant::now();
+    // The first one can come at once, and the next at a refresh that was nearly there.
+    for _ in 0..5 {
+        let window = f.client(id).window(&surface);
+        let data = std::sync::Arc::new(client::SyncData::default());
+        window.surface.frame(&window.qh, data.clone());
+        window.attach_new_buffer();
+        window.commit();
+        while !data.done.load(Ordering::Relaxed) {
+            f.roundtrip(id);
+            assert!(start.elapsed() < Duration::from_secs(20), "no callback");
+        }
+    }
+    let took = start.elapsed();
+    assert!(took > Duration::from_millis(250), "5 frames in {took:?}");
 }

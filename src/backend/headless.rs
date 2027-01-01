@@ -1,11 +1,10 @@
 //! Note: This backend has limited DMA-BUF support intended for screencopy.
 
 use std::collections::HashMap;
+use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use std::{io, mem};
 
 use anyhow::Context as _;
 use niri_config::OutputName;
@@ -22,7 +21,6 @@ use smithay::backend::renderer::element::RenderElementStates;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::{ImportDma, ImportEgl};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::input;
 use smithay::reexports::input::Libinput;
@@ -34,7 +32,7 @@ use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal};
 use smithay::wayland::presentation::Refresh;
 
 use super::{virtual_output, IpcOutputMap, OutputId, RenderResult, VirtualOutputMarker};
-use crate::niri::{global_shader_pass_sources, scoped_shader_chains, Niri, RedrawState, State};
+use crate::niri::{global_shader_pass_sources, scoped_shader_chains, Niri, State};
 use crate::render_helpers::{resources, shaders};
 use crate::utils::{get_monotonic_time, logical_output};
 
@@ -418,52 +416,10 @@ impl Headless {
         );
 
         let output_state = niri.output_state.get_mut(output).unwrap();
-        match mem::replace(&mut output_state.redraw_state, RedrawState::Idle) {
-            RedrawState::Idle => unreachable!(),
-            RedrawState::Queued => (),
-            RedrawState::WaitingForVBlank { .. } => unreachable!(),
-            RedrawState::WaitingForEstimatedVBlank(token)
-            | RedrawState::WaitingForEstimatedVBlankAndQueued(token) => {
-                niri.event_loop.remove(token);
-            }
-        }
-
         output_state.frame_clock.presented(now);
-        output_state.frame_callback_sequence = output_state.frame_callback_sequence.wrapping_add(1);
 
-        let refresh_interval = output_state
-            .frame_clock
-            .refresh_interval()
-            .unwrap_or(Duration::from_micros(16_667));
-
-        let output_clone = output.clone();
-        let timer = Timer::from_duration(refresh_interval);
-        let token = niri
-            .event_loop
-            .insert_source(timer, move |_, _, data| {
-                let output_state = data.niri.output_state.get_mut(&output_clone).unwrap();
-                output_state.frame_callback_sequence =
-                    output_state.frame_callback_sequence.wrapping_add(1);
-
-                match mem::replace(&mut output_state.redraw_state, RedrawState::Idle) {
-                    RedrawState::WaitingForEstimatedVBlank(_) => (),
-                    RedrawState::WaitingForEstimatedVBlankAndQueued(_) => {
-                        output_state.redraw_state = RedrawState::Queued;
-                        return TimeoutAction::Drop;
-                    }
-                    _ => unreachable!(),
-                }
-
-                if output_state.unfinished_animations_remain {
-                    data.niri.queue_redraw(&output_clone);
-                } else {
-                    data.niri
-                        .send_frame_callbacks_for_virtual_output(&output_clone);
-                }
-                TimeoutAction::Drop
-            })
-            .unwrap();
-        output_state.redraw_state = RedrawState::WaitingForEstimatedVBlank(token);
+        // The next refresh is one interval from now, unless it's being waited for already.
+        niri.queue_estimated_vblank_timer(output.clone(), now);
 
         RenderResult::Submitted
     }

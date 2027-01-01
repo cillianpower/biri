@@ -751,7 +751,9 @@ fn an_invisible_surface_gets_its_frame_callbacks() {
     f.roundtrip(id);
     assert_eq!(waiting(), 1);
 
-    // As a screen does.
+    // As a screen does, once per refresh.
+    let state = f.niri().output_state.get_mut(&output).unwrap();
+    state.frame_callback_sequence += 1;
     f.niri().send_frame_callbacks(&output, true);
     assert_eq!(waiting(), 0);
 }

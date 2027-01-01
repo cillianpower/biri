@@ -1058,6 +1058,24 @@ impl RedrawState {
     }
 }
 
+/// Returns `output` unless it already sent the surface a frame callback in this refresh cycle, to
+/// prevent empty-damage commit busy loops.
+fn throttle_frame_callback(states: &SurfaceData, output: &Output, sequence: u32) -> Option<Output> {
+    let frame_throttling_state = states
+        .data_map
+        .get_or_insert(SurfaceFrameThrottlingState::default);
+    let mut last_sent_at = frame_throttling_state.last_sent_at.borrow_mut();
+
+    if let Some((last_output, last_sequence)) = &*last_sent_at {
+        if last_output == output && *last_sequence == sequence {
+            return None;
+        }
+    }
+
+    *last_sent_at = Some((output.clone(), sequence));
+    Some(output.clone())
+}
+
 impl Default for SurfaceFrameThrottlingState {
     fn default() -> Self {
         Self {
@@ -7856,27 +7874,7 @@ impl Niri {
             }
 
             // Next, check the throttling status.
-            let frame_throttling_state = states
-                .data_map
-                .get_or_insert(SurfaceFrameThrottlingState::default);
-            let mut last_sent_at = frame_throttling_state.last_sent_at.borrow_mut();
-
-            let mut send = true;
-
-            // If we already sent a frame callback to this surface this output refresh
-            // cycle, don't send one again to prevent empty-damage commit busy loops.
-            if let Some((last_output, last_sequence)) = &*last_sent_at {
-                if last_output == output && *last_sequence == sequence {
-                    send = false;
-                }
-            }
-
-            if send {
-                *last_sent_at = Some((output.clone(), sequence));
-                Some(output.clone())
-            } else {
-                None
-            }
+            throttle_frame_callback(states, output, sequence)
         };
 
         let frame_callback_time = get_monotonic_time();
@@ -7934,8 +7932,8 @@ impl Niri {
     /// updates `surface_primary_scanout_output`, so the regular `send_frame_callbacks` visibility
     /// filtering would often suppress callbacks entirely.
     ///
-    /// This function therefore sends callbacks to surfaces associated with `output`
-    /// unconditionally.
+    /// This function therefore sends callbacks to surfaces associated with `output` whether they
+    /// are visible or not, once per refresh like the regular one.
     ///
     /// Note: this deliberately does not send callbacks for global/pointer-related surfaces (cursor
     /// image, drag-and-drop icon) because those rely on the normal primary-output based
@@ -7943,18 +7941,18 @@ impl Niri {
     pub fn send_frame_callbacks_for_virtual_output(&mut self, output: &Output) {
         let _span = tracy_client::span!("Niri::send_frame_callbacks_for_virtual_output");
 
+        let sequence = self.output_state[output].frame_callback_sequence;
+        let should_send =
+            |_: &WlSurface, states: &SurfaceData| throttle_frame_callback(states, output, sequence);
+
         let frame_callback_time = get_monotonic_time();
 
         for mapped in self.layout.windows_for_output_mut(output) {
-            mapped.send_frame(output, frame_callback_time, None, |_, _| {
-                Some(output.clone())
-            });
+            mapped.send_frame(output, frame_callback_time, None, should_send);
         }
 
         for surface in layer_map_for_output(output).layers() {
-            surface.send_frame(output, frame_callback_time, None, |_, _| {
-                Some(output.clone())
-            });
+            surface.send_frame(output, frame_callback_time, None, should_send);
         }
 
         if let Some(surface) = &self.output_state[output].lock_surface {
@@ -7963,7 +7961,7 @@ impl Niri {
                 output,
                 frame_callback_time,
                 None,
-                |_, _| Some(output.clone()),
+                should_send,
             );
         }
     }
