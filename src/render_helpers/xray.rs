@@ -9,7 +9,7 @@ use smithay::backend::renderer::element::{Element, Id, RenderElement};
 use smithay::backend::renderer::gles::{
     ffi, GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
 };
-use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
+use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::backend::renderer::Color32F;
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
@@ -502,6 +502,25 @@ impl Element for XrayElement {
         self.buffer.borrow().commit(self.blur)
     }
 
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        let size = self.geometry(scale).size;
+        let changed = self.buffer.borrow().damage_since(self.blur, commit);
+        let (Some(changed), false) = (changed, self.src.is_empty()) else {
+            return DamageSet::from_slice(&[Rectangle::from_size(size)]);
+        };
+        changed
+            .into_iter()
+            .filter_map(|rect| {
+                let part = damage_in_element(rect, self.src, size);
+                part.intersection(Rectangle::from_size(size))
+            })
+            .collect()
+    }
+
     fn src(&self) -> Rectangle<f64, Buffer> {
         self.src
     }
@@ -528,6 +547,24 @@ impl Element for XrayElement {
         let (clip, radius) = self.clip;
         opaque_parts(clip, radius, self.geometry(scale), scale, self.zoom).collect()
     }
+}
+
+/// Where a part of a buffer shows in an element of `size` that shows `src` of it.
+fn damage_in_element(
+    part: Rectangle<f64, Buffer>,
+    src: Rectangle<f64, Buffer>,
+    size: Size<i32, Physical>,
+) -> Rectangle<i32, Physical> {
+    let scale = Scale {
+        x: f64::from(size.w) / src.size.w,
+        y: f64::from(size.h) / src.size.h,
+    };
+    let loc = part.loc - src.loc;
+    Rectangle::new(
+        Point::from((loc.x * scale.x, loc.y * scale.y)),
+        Size::from((part.size.w * scale.x, part.size.h * scale.y)),
+    )
+    .to_i32_up()
 }
 
 /// What is surely opaque of an element that fills `within` and is clipped to a rounded rectangle,

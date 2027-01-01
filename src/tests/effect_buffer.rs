@@ -95,6 +95,89 @@ fn buffer(renderer: &mut GlesRenderer, w: i32, h: i32) -> EffectBuffer {
     buffer
 }
 
+/// A wallpaper that stands still, with a small square somewhere on it.
+fn fill_with_square(
+    buffer: &mut EffectBuffer,
+    pictures: &[TextureBuffer<GlesTexture>; 2],
+    at: (f64, f64),
+) {
+    let elem = |picture: usize, loc: (f64, f64)| {
+        let picture = pictures[picture].clone();
+        let kind = Kind::Unspecified;
+        let elem = TextureRenderElement::from_texture_buffer(picture, loc, 1., None, None, kind);
+        PrimaryGpuTextureRenderElement(elem).into()
+    };
+    let elements = buffer.elements();
+    elements.push(elem(1, at));
+    elements.push(elem(0, (0., 0.)));
+}
+
+/// What is said to have changed is all that did, as far as the blur carries it, and not much more.
+#[test]
+fn egl_a_part_that_changes_is_all_that_is_damaged() {
+    let mut renderer = renderer();
+    let (w, h) = (640, 480);
+    let mut picture = |w: i32, h: i32, pixel: &dyn Fn(i32, i32) -> [u8; 4]| {
+        let pixels: Vec<u8> = (0..w * h).flat_map(|i| pixel(i % w, i / w)).collect();
+        let size = (w, h).into();
+        let texture = renderer
+            .import_memory(&pixels, Fourcc::Abgr8888, size, false)
+            .unwrap();
+        TextureBuffer::from_texture(&renderer, texture, 1., Transform::Normal, vec![])
+    };
+    let pictures = [
+        picture(w, h, &|x, y| [x as u8, y as u8, (x ^ y) as u8, 255]),
+        picture(24, 16, &|_, _| [255, 255, 255, 255]),
+    ];
+
+    for options in [(1, 2.), (2, 1.), (3, 2.), (3, 4.5), (4, 3.)] {
+        let (passes, offset) = options;
+        for blur in [false, true] {
+            let mut buffer = EffectBuffer::new();
+            buffer.update_size(Size::from((w, h)), Scale::from(1.));
+            buffer.update_blur_options(BlurOptions { passes, offset });
+
+            fill_with_square(&mut buffer, &pictures, (300., 200.));
+            let texture = render(&mut renderer, &mut buffer, blur);
+            let before = read(&mut renderer, &texture);
+            drop(texture);
+            let commit = buffer.commit(blur);
+            // Nothing is known of before the first, and nothing has changed since.
+            assert!(buffer.damage_since(blur, None).is_none());
+            assert_eq!(buffer.damage_since(blur, Some(commit)).unwrap(), []);
+
+            fill_with_square(&mut buffer, &pictures, (311., 207.));
+            let texture = render(&mut renderer, &mut buffer, blur);
+            let after = read(&mut renderer, &texture);
+            let size = texture.size();
+            let damage = buffer.damage_since(blur, Some(commit)).unwrap();
+
+            let scale = f64::from(w) / f64::from(size.w);
+            let mut changed = 0;
+            for (i, (a, b)) in before.chunks(4).zip(after.chunks(4)).enumerate() {
+                if a == b {
+                    continue;
+                }
+                changed += 1;
+                let (x, y) = (i as i32 % size.w, i as i32 / size.w);
+                let pixel = Rectangle::new((x, y).into(), (1, 1).into()).to_f64();
+                let pixel = pixel.upscale(scale);
+                assert!(
+                    damage.iter().any(|rect| rect.contains_rect(pixel)),
+                    "{options:?}, blur: {blur}, {x}, {y} of {size:?}"
+                );
+            }
+            assert!(changed > 0);
+            let area: f64 = damage.iter().map(|rect| rect.size.w * rect.size.h).sum();
+            if !blur {
+                assert!(area < 3000., "{area}");
+            } else if passes < 4 {
+                assert!(area < f64::from(w * h), "{options:?}: {area}");
+            }
+        }
+    }
+}
+
 /// What has never been filled shows nothing, and not what was in that memory before.
 #[test]
 fn egl_a_buffer_that_was_never_filled_is_empty() {

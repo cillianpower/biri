@@ -4,11 +4,11 @@ use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::element::{Id, RenderElementStates};
 use smithay::backend::renderer::gles::{GlesFrame, GlesRenderer, GlesTexture};
-use smithay::backend::renderer::utils::CommitCounter;
+use smithay::backend::renderer::utils::{CommitCounter, DamageBag};
 use smithay::backend::renderer::{
     Bind as _, Color32F, ContextId, FrameContext as _, Offscreen as _, Renderer as _, Texture,
 };
-use smithay::utils::{Buffer, Logical, Physical, Point, Scale, Size, Transform};
+use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
 use crate::niri::OutputRenderElements;
 use crate::render_helpers::blur::{Blur, BlurOptions};
@@ -58,8 +58,9 @@ struct Contents {
     offscreen: Option<Offscreen>,
     /// Generation of the elements it was last asked for.
     generation: u64,
-    /// Commit counter that takes into account changes of the texture and of how it is blurred.
-    commit_counter: CommitCounter,
+    /// Where the texture changed, in its own pixels, with a commit counter that takes into account
+    /// how it is blurred too.
+    damage: DamageBag<i32, Buffer>,
 }
 
 #[derive(Debug)]
@@ -104,11 +105,38 @@ impl EffectBuffer {
     }
 
     pub fn commit(&self, blur: bool) -> CommitCounter {
+        self.contents(blur).damage.current_commit()
+    }
+
+    fn contents(&self, blur: bool) -> &Contents {
         if blur {
-            self.half.commit_counter
+            &self.half
         } else {
-            self.sharp.commit_counter
+            &self.sharp
         }
+    }
+
+    /// Where the texture that `render` gives changed since `commit`, in pixels of the full size.
+    /// `None` if that isn't known: then it is all of it.
+    pub fn damage_since(
+        &self,
+        blur: bool,
+        commit: Option<CommitCounter>,
+    ) -> Option<Vec<Rectangle<f64, Buffer>>> {
+        let damage = self.contents(blur).damage.damage_since(commit)?;
+        // What changed shows as far as the blur reaches, and is sampled linearly after that.
+        let reach = if blur {
+            self.half_blur_options().reach() + 1
+        } else {
+            0
+        };
+        let scale = self.texture_scale(blur);
+        let damage = damage.into_iter().map(|mut rect| {
+            rect.loc -= Point::from((reach, reach));
+            rect.size += Size::from((2 * reach, 2 * reach));
+            rect.to_f64().downscale(scale)
+        });
+        Some(damage.collect())
     }
 
     pub fn logical_size(&self) -> Size<f64, Logical> {
@@ -168,7 +196,7 @@ impl EffectBuffer {
         self.blur_options = options;
 
         if self.blurred.take().is_some() {
-            self.half.commit_counter.increment();
+            self.half.damage.reset();
         }
     }
 
@@ -317,7 +345,7 @@ impl Contents {
             id: Id::new(),
             offscreen: None,
             generation: 0,
-            commit_counter: CommitCounter::default(),
+            damage: DamageBag::default(),
         }
     }
 
@@ -364,7 +392,8 @@ impl Contents {
             reason = "first render";
         }
 
-        let mut changed = false;
+        // Where it changed, `None` for all of it.
+        let mut changed = Some(Vec::new());
         let buffer_size = size.to_logical(1, Transform::Normal).to_physical(1);
 
         let offscreen = if let Some(offscreen) = &mut self.offscreen {
@@ -380,7 +409,7 @@ impl Contents {
 
             // Nothing is in it yet, also if these elements were asked for before.
             self.generation = 0;
-            changed = true;
+            changed = None;
 
             self.offscreen.insert(Offscreen {
                 texture,
@@ -398,7 +427,7 @@ impl Contents {
 
             trace!("recreating damage tracker due to scale change");
             offscreen.damage = OutputDamageTracker::new(buffer_size, scale, Transform::Normal);
-            changed = true;
+            changed = None;
         }
 
         // Render the elements if any.
@@ -428,15 +457,25 @@ impl Contents {
                 )
                 .context("error rendering")?;
 
-            changed |= res.damage.is_some();
+            if let (Some(changed), Some(damage)) = (&mut changed, res.damage) {
+                let to_buffer = |rect: &Rectangle<i32, Physical>| {
+                    rect.to_logical(1).to_buffer(
+                        1,
+                        Transform::Normal,
+                        &size.to_logical(1, Transform::Normal),
+                    )
+                };
+                changed.extend(damage.iter().map(to_buffer));
+            }
             offscreen.states = res.states;
             self.generation = elements.generation;
         }
 
-        if changed {
-            self.commit_counter.increment();
+        match changed {
+            Some(rects) if rects.is_empty() => return Ok(false),
+            Some(rects) => self.damage.add(rects),
+            None => self.damage.reset(),
         }
-
-        Ok(changed)
+        Ok(true)
     }
 }

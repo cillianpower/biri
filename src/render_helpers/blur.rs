@@ -50,6 +50,16 @@ impl BlurOptions {
             offset: self.offset * (variance(0) / variance(1)).sqrt(),
         }
     }
+
+    /// How many pixels away something can still show in the blur.
+    pub fn reach(self) -> i32 {
+        // The furthest sample of a step is `offset` pixels of its source away, and is linear: it takes
+        // in one more. The steps down start from pixels of 1, 2, 4..., the steps up from 2, 4, 8...,
+        // and sizes that aren't even add up to a pixel of the smallest.
+        let smallest = f64::from(1u32 << u32::from(self.passes.clamp(1, 16)));
+        let steps = 3. * (smallest - 1.);
+        (steps * (self.offset.abs() + 1.) + smallest).ceil() as i32
+    }
 }
 
 impl From<niri_config::Blur> for BlurOptions {
