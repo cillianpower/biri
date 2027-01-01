@@ -199,6 +199,7 @@ use crate::ui::hotkey_overlay::HotkeyOverlay;
 use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
 use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
+use crate::utils::freed_buffers::FreedBuffers;
 use crate::utils::region::TransformedRegion;
 use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
 use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
@@ -271,6 +272,8 @@ pub struct Niri {
     /// tell whether a given content output's `PanelSource` was already refreshed this cycle (it
     /// may be reached more than once, e.g. via a screencopy re-render) and skip redundant work.
     panel_frame: Cell<u64>,
+
+    pub freed_buffers: FreedBuffers,
 
     /// Whether the at-startup=true window rules are active.
     pub is_at_startup: bool,
@@ -3463,6 +3466,7 @@ impl Niri {
             is_session_instance,
             start_time: Instant::now(),
             panel_frame: Cell::new(0),
+            freed_buffers: FreedBuffers::default(),
             is_at_startup: true,
             clock: animation_clock,
 
@@ -4888,8 +4892,6 @@ impl Niri {
         // though `render()` may run for it more than once (e.g. a screencopy re-render).
         self.panel_frame.set(self.panel_frame.get().wrapping_add(1));
 
-        texture_pool::free_old();
-
         while let Some((output, _)) = self.output_state.iter().find(|(_, state)| {
             matches!(
                 state.redraw_state,
@@ -4898,7 +4900,10 @@ impl Niri {
         }) {
             trace!("redrawing output");
             let output = output.clone();
+            texture_pool::free_old();
+            self.freed_buffers.before_redraw();
             self.redraw(backend, &output);
+            self.freed_buffers.after_redraw();
         }
     }
 

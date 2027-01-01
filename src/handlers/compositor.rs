@@ -545,7 +545,11 @@ impl CompositorHandler for State {
 }
 
 impl BufferHandler for State {
-    fn buffer_destroyed(&mut self, _buffer: &wl_buffer::WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &wl_buffer::WlBuffer) {
+        if let Ok(dmabuf) = get_dmabuf(buffer) {
+            self.niri.freed_buffers.destroyed(dmabuf);
+        }
+    }
 }
 
 impl ShmHandler for State {
