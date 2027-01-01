@@ -10,6 +10,7 @@ mod binds;
 mod carousel;
 pub mod effect_buffer;
 mod floating;
+mod foreign_toplevel;
 mod fullscreen;
 mod keyboard_config;
 mod layer_shell;

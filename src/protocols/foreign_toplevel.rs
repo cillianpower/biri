@@ -1,5 +1,6 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::mem;
 use std::sync::Arc;
 
 use arrayvec::ArrayVec;
@@ -63,6 +64,8 @@ struct ToplevelData {
     app_id: Option<String>,
     states: ArrayVec<u32, 3>,
     output: Option<Output>,
+    /// Whether the window was found in this refresh.
+    is_open: bool,
 
     ext_list_instances: HashSet<ExtForeignToplevelHandleV1>,
     wlr_management_instances: HashMap<ZwlrForeignToplevelHandleV1, Vec<WlOutput>>,
@@ -104,6 +107,12 @@ impl ForeignToplevelManagerState {
             toplevels: HashMap::new(),
         }
     }
+
+    /// How many windows clients are told of.
+    #[cfg(test)]
+    pub fn window_count(&self) -> usize {
+        self.toplevels.len()
+    }
 }
 
 pub fn refresh(state: &mut State) {
@@ -111,9 +120,16 @@ pub fn refresh(state: &mut State) {
 
     let protocol_state = &mut state.niri.foreign_toplevel_state;
 
-    // Handle closed windows.
-    protocol_state.toplevels.retain(|surface, data| {
-        if state.niri.layout.find_window_and_output(surface).is_some() {
+    // Handle closed windows. This runs several times per frame, so all windows are looked up in one
+    // go rather than each on its own.
+    state.niri.layout.with_windows(|mapped, _, _, _| {
+        let surface = mapped.toplevel().wl_surface();
+        if let Some(data) = protocol_state.toplevels.get_mut(surface) {
+            data.is_open = true;
+        }
+    });
+    protocol_state.toplevels.retain(|_, data| {
+        if mem::take(&mut data.is_open) {
             return true;
         }
 
@@ -311,6 +327,7 @@ fn refresh_toplevel(
                 app_id: role.app_id.clone(),
                 states,
                 output: output.cloned(),
+                is_open: false,
                 ext_list_instances: HashSet::new(),
                 wlr_management_instances: HashMap::new(),
             };
