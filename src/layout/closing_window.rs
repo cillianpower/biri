@@ -145,8 +145,10 @@ impl ClosingWindow {
             } else {
                 (None, Point::default())
             };
-        // Both block-out targets include screencasts.
-        let blocked_out_buffer = (!RenderTarget::Screencast.should_hide(snapshot.block_out_from))
+        // Both block-out targets include screencasts. Without a rule nothing is ever blocked out.
+        let needs_blocked_out = snapshot.block_out_from.is_some()
+            && !RenderTarget::Screencast.should_hide(snapshot.block_out_from);
+        let blocked_out_buffer = needs_blocked_out
             .then(|| render_to_texture(snapshot.blocked_out_contents))
             .transpose()
             .context("error rendering blocked-out contents")?;

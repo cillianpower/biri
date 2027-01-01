@@ -239,3 +239,11 @@ fn egl_an_opening_or_closing_window_stays_the_same_element() {
     assert_eq!(one.0, next.0);
     assert_ne!(one.1, next.1);
 }
+
+/// Nobody ever asks for the picture that hides the window when no rule says so.
+#[test]
+fn egl_closing_needs_no_blocked_out_picture_without_a_rule() {
+    let mut renderer = renderer();
+    let (closing, _clock) = try_closing(&mut renderer, Point::default(), false, vec![]);
+    closing.unwrap();
+}
