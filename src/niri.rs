@@ -7889,8 +7889,13 @@ impl Niri {
         }
 
         for surface in layer_map_for_output(output).layers() {
+            // One that is there for its clicks alone is never drawn, so it's on no primary output. It still waits for these
+            // before its next commit, which can be its new size.
+            let mapped = self.mapped_layer_surfaces.get(surface);
+            ignore_primary_output.set(mapped.is_some_and(|mapped| mapped.is_invisible()));
             surface.send_frame(output, frame_callback_time, None, should_send);
         }
+        ignore_primary_output.set(false);
 
         if let Some(surface) = &self.output_state[output].lock_surface {
             let surface = surface.wl_surface();

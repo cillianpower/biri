@@ -141,6 +141,11 @@ impl MappedLayer {
         &self.surface
     }
 
+    /// Whether a rule says that it isn't to be seen, only to be there.
+    pub fn is_invisible(&self) -> bool {
+        self.rules.opacity.is_some_and(|opacity| opacity <= 0.)
+    }
+
     pub fn rules(&self) -> &ResolvedLayerRules {
         &self.rules
     }

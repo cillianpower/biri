@@ -4,14 +4,17 @@ use insta::assert_snapshot;
 use niri_config::Config;
 use smithay::backend::input::{InputEvent, InputTime, KeyState};
 use smithay::backend::renderer::element::Element as _;
+use smithay::desktop::layer_map_for_output;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     Anchor, KeyboardInteractivity,
 };
 use smithay::utils::{Rectangle, Scale};
+use smithay::wayland::compositor::{with_states, SurfaceAttributes};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
+use crate::niri::RedrawState;
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::{RenderCtx, RenderTarget};
 use crate::tests::client::{ClientId, LayerConfigureProps, LayerMargin};
@@ -707,6 +710,50 @@ fn egl_a_soft_surface_is_where_any_other_is() {
         let place = Rectangle::new((400, 200).into(), (600, 400).into());
         assert_eq!(drawn, [place], "{}", layer.namespace());
     }
+}
+
+/// The client of a surface that isn't drawn still hears when it may draw the next picture: it has to for another size.
+#[test]
+fn an_invisible_surface_gets_its_frame_callbacks() {
+    let config = r#"
+        layer-rule {
+            match namespace="^clicks$"
+            opacity 0.0
+        }
+    "#;
+    let mut f = Fixture::with_config(Config::parse_mem(config).unwrap());
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    let all = Anchor::Left | Anchor::Right | Anchor::Top | Anchor::Bottom;
+    let surface = map_layer(&mut f, id, "clicks", all, (1920, 1080));
+    let output = f.niri_output(1);
+    let server = layer_map_for_output(&output)
+        .layers()
+        .next()
+        .unwrap()
+        .wl_surface()
+        .clone();
+    let waiting = || {
+        with_states(&server, |states| {
+            let mut state = states.cached_state.get::<SurfaceAttributes>();
+            state.current().frame_callbacks.len()
+        })
+    };
+
+    // Between two refreshes: a virtual output, as this is, would redraw and answer at once.
+    let state = f.niri().output_state.get_mut(&output).unwrap();
+    state.redraw_state = RedrawState::WaitingForVBlank {
+        redraw_needed: false,
+    };
+    let layer = f.client(id).layer(&surface);
+    layer.surface.frame(&layer.qh, Default::default());
+    layer.commit();
+    f.roundtrip(id);
+    assert_eq!(waiting(), 1);
+
+    // As a screen does.
+    f.niri().send_frame_callbacks(&output, true);
+    assert_eq!(waiting(), 0);
 }
 
 fn map_layer(
