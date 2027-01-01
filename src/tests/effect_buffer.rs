@@ -189,6 +189,53 @@ fn egl_a_part_that_changes_is_all_that_is_damaged() {
     }
 }
 
+/// Other options reach all of the picture, also when something has just changed that nobody needed yet.
+#[test]
+fn egl_other_options_blur_all_of_it_again() {
+    let mut renderer = renderer();
+    let (w, h) = (640, 480);
+    let picture = |renderer: &mut GlesRenderer, w: i32, h: i32, on: &dyn Fn(i32) -> bool| {
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|i| if on(i) { [255; 4] } else { [0, 0, 0, 255] })
+            .collect();
+        let texture = renderer
+            .import_memory(&pixels, Fourcc::Abgr8888, (w, h).into(), false)
+            .unwrap();
+        TextureBuffer::from_texture(renderer, texture, 1., Transform::Normal, vec![])
+    };
+    let pictures = [
+        picture(&mut renderer, w, h, &|i| (i % w / 16 + i / w / 16) % 2 == 0),
+        picture(&mut renderer, 8, 8, &|_| true),
+    ];
+
+    for (before, after) in [((3, 1.), (3, 4.)), ((4, 2.), (3, 2.)), ((3, 2.), (4, 2.))] {
+        let options = |(passes, offset)| BlurOptions { passes, offset };
+        let mut buffer = EffectBuffer::new();
+        buffer.update_size(Size::from((w, h)), Scale::from(1.));
+        buffer.update_blur_options(options(before));
+        fill_with_square(&mut buffer, &pictures, (20., 20.));
+        drop(render(&mut renderer, &mut buffer, true));
+        // No window is where this changes, so it is filled and not blurred.
+        fill_with_square(&mut buffer, &pictures, (24., 20.));
+        assert!(buffer.prepare(&mut renderer, true));
+
+        buffer.update_blur_options(options(after));
+        fill_with_square(&mut buffer, &pictures, (24., 20.));
+        let texture = render(&mut renderer, &mut buffer, true);
+        let kept = read(&mut renderer, &texture);
+        drop(texture);
+
+        let mut fresh = EffectBuffer::new();
+        fresh.update_size(Size::from((w, h)), Scale::from(1.));
+        fresh.update_blur_options(options(after));
+        fill_with_square(&mut fresh, &pictures, (24., 20.));
+        let texture = render(&mut renderer, &mut fresh, true);
+        let fresh = read(&mut renderer, &texture);
+        let wrong = kept.iter().zip(&fresh).filter(|(a, b)| a.abs_diff(**b) > 1);
+        assert_eq!(wrong.count(), 0, "{before:?} to {after:?}");
+    }
+}
+
 /// What has never been filled shows nothing, and not what was in that memory before.
 #[test]
 fn egl_a_buffer_that_was_never_filled_is_empty() {

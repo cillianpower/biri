@@ -201,9 +201,10 @@ impl EffectBuffer {
         // The offscreen notices by itself if this makes it another size.
         self.blur_options = options;
 
-        if self.blurred.take().is_some() {
-            self.half.damage.reset();
-        }
+        // Also when there is nothing blurred right now: it can be dropped already because something changed, with only that
+        // part of the half size known to be due.
+        self.blurred = None;
+        self.half.damage.reset();
     }
 
     /// Storage for new contents.
