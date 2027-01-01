@@ -308,6 +308,7 @@ impl State {
                 self.niri.touch.remove(device);
                 self.niri.tablets.remove(device);
                 self.niri.devices.remove(device);
+                self.niri.keyboard_device_cache.remove(device);
             }
             InputEvent::PointerMotion { event } => {
                 let speed = self.niri.config.borrow().input.touchpad.tracking_speed;
