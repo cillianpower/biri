@@ -15,6 +15,10 @@ use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::
 use smithay::reexports::wayland_protocols::wp::single_pixel_buffer;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::{
+    self, XdgPositioner,
+};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -71,7 +75,18 @@ pub struct State {
     pub ksim: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
 
     pub windows: Vec<Window>,
+    pub popups: Vec<Popup>,
     pub layers: Vec<LayerSurface>,
+}
+
+pub struct Popup {
+    pub qh: QueueHandle<State>,
+    pub spbm: WpSinglePixelBufferManagerV1,
+
+    pub surface: WlSurface,
+    pub xdg_surface: XdgSurface,
+    pub viewport: WpViewport,
+    pub last_configure: Option<u32>,
 }
 
 pub struct Window {
@@ -272,6 +287,7 @@ impl Client {
             viewporter: None,
             ksim: None,
             windows: Vec::new(),
+            popups: Vec::new(),
             layers: Vec::new(),
         };
 
@@ -308,6 +324,19 @@ impl Client {
 
     pub fn window(&mut self, surface: &WlSurface) -> &mut Window {
         self.state.window(surface)
+    }
+
+    pub fn create_popup(
+        &mut self,
+        parent: &XdgSurface,
+        anchor: (i32, i32),
+        size: (i32, i32),
+    ) -> &mut Popup {
+        self.state.create_popup(parent, anchor, size)
+    }
+
+    pub fn popup(&mut self, surface: &WlSurface) -> &mut Popup {
+        self.state.popup(surface)
     }
 
     pub fn create_layer(
@@ -381,6 +410,50 @@ impl State {
         self.windows
             .iter_mut()
             .find(|w| w.surface == *surface)
+            .unwrap()
+    }
+
+    /// Creates a popup that opens downwards from a point of its parent.
+    pub fn create_popup(
+        &mut self,
+        parent: &XdgSurface,
+        (x, y): (i32, i32),
+        (w, h): (i32, i32),
+    ) -> &mut Popup {
+        let surface = self.create_surface();
+
+        let xdg_wm_base = self.xdg_wm_base.as_ref().unwrap();
+        let viewporter = self.viewporter.as_ref().unwrap();
+
+        let positioner = xdg_wm_base.create_positioner(&self.qh, ());
+        positioner.set_size(w, h);
+        positioner.set_anchor_rect(x, y, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::BottomLeft);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+
+        let xdg_surface = xdg_wm_base.get_xdg_surface(&surface, &self.qh, ());
+        xdg_surface.get_popup(Some(parent), &positioner, &self.qh, ());
+        let viewport = viewporter.get_viewport(&surface, &self.qh, ());
+        positioner.destroy();
+
+        let popup = Popup {
+            qh: self.qh.clone(),
+            spbm: self.spbm.clone().unwrap(),
+
+            surface,
+            xdg_surface,
+            viewport,
+            last_configure: None,
+        };
+
+        self.popups.push(popup);
+        self.popups.last_mut().unwrap()
+    }
+
+    pub fn popup(&mut self, surface: &WlSurface) -> &mut Popup {
+        self.popups
+            .iter_mut()
+            .find(|p| p.surface == *surface)
             .unwrap()
     }
 
@@ -521,6 +594,28 @@ impl Window {
             write!(buf, "{configure}").unwrap();
         }
         buf
+    }
+}
+
+impl Popup {
+    pub fn commit(&self) {
+        self.surface.commit();
+    }
+
+    pub fn ack_last_and_commit(&self) {
+        self.xdg_surface.ack_configure(self.last_configure.unwrap());
+        self.commit();
+    }
+
+    pub fn attach_new_buffer(&self) {
+        let buffer = self.spbm.create_u32_rgba_buffer(0, 0, 0, 0, &self.qh, ());
+        self.surface.attach(Some(&buffer), 0, 0);
+    }
+
+    pub fn set_size(&self, w: u16, h: u16) {
+        let (w, h) = (i32::from(w), i32::from(h));
+        self.viewport.set_destination(w, h);
+        self.xdg_surface.set_window_geometry(0, 0, w, h);
     }
 }
 
@@ -911,6 +1006,12 @@ impl Dispatch<XdgSurface, ()> for State {
     ) {
         match event {
             xdg_surface::Event::Configure { serial } => {
+                let mut popups = state.popups.iter_mut();
+                if let Some(popup) = popups.find(|p| p.xdg_surface == *xdg_surface) {
+                    popup.last_configure = Some(serial);
+                    return;
+                }
+
                 let window = state
                     .windows
                     .iter_mut()
@@ -962,6 +1063,36 @@ impl Dispatch<XdgToplevel, ()> for State {
                 window.pending_configure.bounds = Some((width, height));
             }
             xdg_toplevel::Event::WmCapabilities { .. } => (),
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Dispatch<XdgPositioner, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &XdgPositioner,
+        _event: <XdgPositioner as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        unreachable!()
+    }
+}
+
+impl Dispatch<XdgPopup, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &XdgPopup,
+        event: <XdgPopup as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_popup::Event::Configure { .. } => (),
+            xdg_popup::Event::PopupDone => (),
             _ => unreachable!(),
         }
     }

@@ -44,6 +44,7 @@ pub struct FramebufferEffectElement {
     contrast: f32,
     alpha_mask: Option<AlphaMask>,
     edge_fade: Option<EdgeFade>,
+    alpha: f32,
 }
 
 /// Fades the effect in towards the edges of a rectangle.
@@ -114,6 +115,7 @@ impl FramebufferEffect {
             contrast,
             alpha_mask,
             edge_fade: None,
+            alpha: 1.,
         }
     }
 }
@@ -121,6 +123,12 @@ impl FramebufferEffect {
 impl FramebufferEffectElement {
     pub fn with_edge_fade(mut self, fade: EdgeFade) -> Self {
         self.edge_fade = Some(fade);
+        self
+    }
+
+    /// Mixes the effect with what is behind it as it is.
+    pub fn with_alpha(mut self, alpha: f32) -> Self {
+        self.alpha = alpha;
         self
     }
 
@@ -229,6 +237,10 @@ impl Element for FramebufferEffectElement {
 
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
         self.geometry.to_physical_precise_round(scale)
+    }
+
+    fn alpha(&self) -> f32 {
+        self.alpha
     }
 
     fn is_framebuffer_effect(&self) -> bool {
@@ -462,7 +474,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             &[],
             // The intermediate texture has the same transform as the frame.
             frame.transformation().invert(),
-            1.,
+            self.alpha,
             program.as_ref(),
             uniforms,
         );

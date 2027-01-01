@@ -786,7 +786,7 @@ impl LayoutElement for Mapped {
                 effect,
                 false,
                 xray_pos,
-                &mut |elem| push(elem.into()),
+                &mut |elem| push(elem.with_alpha(open_alpha).into()),
             );
         }
     }

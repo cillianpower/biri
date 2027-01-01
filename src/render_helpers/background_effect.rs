@@ -93,6 +93,16 @@ niri_render_elements! {
     }
 }
 
+impl BackgroundEffectElement {
+    /// Fades the effect, for a surface that is fading in. An xray one is always there in full.
+    pub fn with_alpha(self, alpha: f32) -> Self {
+        match self {
+            Self::FramebufferEffect(elem) => elem.with_alpha(alpha).into(),
+            elem => elem,
+        }
+    }
+}
+
 impl BackgroundEffect {
     pub fn new() -> Self {
         Self {
