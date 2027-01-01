@@ -5397,8 +5397,6 @@ fn new_workspaces_start_with_floating_hidden() {
         .all(|visible| !visible));
 }
 
-/// A floating window on workspace 0, a tiled window on workspace 1 and a focused sticky window
-/// (3), with floating windows hidden.
 /// With shadows above other windows, what is around a window is drawn apart from it.
 #[test]
 fn egl_nothing_around_a_window_hidden_from_a_screencast_is_in_it() {
@@ -5456,6 +5454,8 @@ fn egl_nothing_around_a_window_hidden_from_a_screencast_is_in_it() {
     }
 }
 
+/// A floating window on workspace 0, a tiled window on workspace 1 and a focused sticky window
+/// (3), with floating windows hidden.
 fn hidden_sticky_setup() -> Layout<TestWindow> {
     let mut layout = check_ops([
         Op::AddOutput(0),
@@ -5502,6 +5502,26 @@ fn sticky_window_hit(layout: &Layout<TestWindow>) -> bool {
 
 fn sticky_focused(layout: &Layout<TestWindow>) -> bool {
     layout.active_monitor_ref().unwrap().sticky_is_active()
+}
+
+#[test]
+fn a_new_window_takes_the_focus_from_a_sticky_one() {
+    let mut layout = hidden_sticky_setup();
+    check_ops_on_layout(&mut layout, [Op::FocusWindow(3)]);
+    assert!(sticky_focused(&layout));
+
+    // The dialog of a window that isn't in focus leaves it where it is.
+    let params = TestWindowParams::new(4);
+    let dialog = Op::AddWindowNextTo {
+        params: params.clone(),
+        next_to_id: 2,
+    };
+    check_ops_on_layout(&mut layout, [dialog]);
+    assert_eq!(focused_id(&layout), Some(3));
+
+    let params = TestWindowParams::new(5);
+    check_ops_on_layout(&mut layout, [Op::AddWindow { params }]);
+    assert_eq!(focused_id(&layout), Some(5));
 }
 
 #[test]

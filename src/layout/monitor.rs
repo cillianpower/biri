@@ -889,6 +889,7 @@ impl<W: LayoutElement> Monitor<W> {
 
         if activate {
             self.activate_workspace(workspace_idx);
+            self.focus_workspace();
         }
     }
 
@@ -906,6 +907,11 @@ impl<W: LayoutElement> Monitor<W> {
         force_unhide_workspace: bool,
     ) {
         let (mut workspace_idx, target) = self.resolve_add_window_target(target);
+
+        let id = tile.window().id().clone();
+        // With a sticky window in focus, a dialog's parent isn't, so the dialog doesn't take it.
+        let may_leave_sticky =
+            activate.map_smart(|| !matches!(target, WorkspaceAddWindowTarget::NextTo(_)));
 
         // Force-unhide the workspace if requested and it's hidden. Also unhide whenever this
         // tile is going to activate its workspace: a hidden workspace must never become the
@@ -957,6 +963,14 @@ impl<W: LayoutElement> Monitor<W> {
         if allow_to_activate_workspace && activate.map_smart(|| false) {
             self.activate_workspace(workspace_idx);
         }
+
+        // The workspace has decided whether the window is its active one.
+        if may_leave_sticky
+            && self.active_workspace_idx == workspace_idx
+            && (self.workspaces[workspace_idx].active_window()).is_some_and(|win| *win.id() == id)
+        {
+            self.focus_workspace();
+        }
     }
 
     pub fn ensure_empty_before_hidden(&mut self) {
@@ -1002,6 +1016,10 @@ impl<W: LayoutElement> Monitor<W> {
 
         if allow_to_activate_workspace && activate {
             self.activate_workspace(workspace_idx);
+        }
+
+        if activate && self.active_workspace_idx == workspace_idx {
+            self.focus_workspace();
         }
     }
 
