@@ -3997,9 +3997,9 @@ impl Niri {
         {
             let mut layer_map = layer_map_for_output(output);
             for layer in layer_map.layers() {
-                let scale = preferred_scale(layer.namespace(), scale);
+                let preferred = preferred_scale(layer.namespace(), scale);
                 layer.with_surfaces(|surface, data| {
-                    send_scale_transform(surface, data, scale, transform);
+                    send_scale_transform(surface, data, preferred, transform);
                 });
 
                 if let Some(mapped) = self.mapped_layer_surfaces.get_mut(layer) {

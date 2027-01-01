@@ -3,15 +3,18 @@ use std::time::Duration;
 use insta::assert_snapshot;
 use niri_config::Config;
 use smithay::backend::input::{InputEvent, InputTime, KeyState};
+use smithay::backend::renderer::element::Element as _;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     Anchor, KeyboardInteractivity,
 };
+use smithay::utils::{Rectangle, Scale};
+use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::{RenderCtx, RenderTarget};
-use crate::tests::client::{LayerConfigureProps, LayerMargin};
+use crate::tests::client::{ClientId, LayerConfigureProps, LayerMargin};
 use crate::tests::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
 
 #[test]
@@ -669,4 +672,65 @@ fn egl_an_invisible_surface_is_not_drawn() {
         mapped.render_normal(ctx, None, loc, XrayPos::default(), 1., &mut |_| drawn += 1);
         assert_eq!(drawn > 0, layer.namespace() == "picture", "{drawn}");
     }
+}
+
+/// A surface is drawn where it is, also one that is asked for a picture of another scale.
+#[test]
+fn egl_a_soft_surface_is_where_any_other_is() {
+    let config = r#"output "headless-1" { scale 2.0; }"#;
+    let mut f = Fixture::with_config(Config::parse_mem(config).unwrap());
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    for namespace in ["picture", "picture#soft"] {
+        map_layer(
+            &mut f,
+            id,
+            namespace,
+            Anchor::Left | Anchor::Top,
+            (300, 200),
+        );
+    }
+
+    let mut renderer = crate::tests::effect_buffer::renderer();
+    for (layer, mapped) in &f.niri().mapped_layer_surfaces {
+        let ctx = RenderCtx {
+            renderer: &mut renderer,
+            target: RenderTarget::Output,
+            xray: None,
+            shader_time: 0.,
+        };
+        let mut drawn = vec![];
+        let loc = (200., 100.).into();
+        mapped.render_normal(ctx, None, loc, XrayPos::default(), 1., &mut |elem| {
+            drawn.push(elem.geometry(Scale::from(2.)))
+        });
+        let place = Rectangle::new((400, 200).into(), (600, 400).into());
+        assert_eq!(drawn, [place], "{}", layer.namespace());
+    }
+}
+
+fn map_layer(
+    f: &mut Fixture,
+    id: ClientId,
+    namespace: &str,
+    anchor: Anchor,
+    (w, h): (u16, u16),
+) -> WlSurface {
+    let layer = f
+        .client(id)
+        .create_layer(None, Layer::Background, namespace);
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        anchor: Some(anchor),
+        size: Some((u32::from(w), u32::from(h))),
+        ..Default::default()
+    });
+    layer.commit();
+    f.roundtrip(id);
+    let layer = f.client(id).layer(&surface);
+    layer.attach_new_buffer();
+    layer.set_size(w, h);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    surface
 }
