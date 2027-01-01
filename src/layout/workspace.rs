@@ -777,6 +777,12 @@ impl<W: LayoutElement> Workspace<W> {
 
         let fractional_scale_changed = self.scale.fractional_scale() != scale.fractional_scale();
 
+        // Attached dialogs go where their parents go, and not with the working area as well.
+        let dialogs: Vec<_> = (self.floating.tiles_with_offsets())
+            .map(|(tile, pos)| (tile.window().id().clone(), pos))
+            .filter(|(id, _)| self.attached_dialogs.iter().any(|x| x.dialog == *id))
+            .collect();
+
         self.scale = scale;
         self.transform = transform;
         self.view_size = size;
@@ -803,6 +809,10 @@ impl<W: LayoutElement> Workspace<W> {
             let shadow_config =
                 compute_workspace_shadow_config(self.options.overview.workspace_shadow, size);
             self.shadow.update_config(shadow_config);
+        }
+
+        for (id, pos) in dialogs {
+            self.floating.follow_to(&id, pos);
         }
 
         self.background_buffer.resize(size);

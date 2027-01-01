@@ -183,8 +183,15 @@ impl Data {
             return;
         }
 
+        let shown_pos = self.shown_pos();
         self.size = size;
         self.recompute_logical_pos();
+
+        // How much of the tile has to be on screen depends on its size. Along with its parent it's
+        // further out than that, and stays where it is.
+        if self.follow != Point::default() {
+            self.follow = shown_pos - self.logical_pos;
+        }
     }
 
     pub fn set_logical_pos(&mut self, logical_pos: Point<f64, Logical>) {
@@ -199,9 +206,8 @@ impl Data {
         self.logical_pos + self.follow
     }
 
-    /// Moves along with the parent, off the screen too.
-    fn follow_by(&mut self, delta: Point<f64, Logical>) {
-        let target = self.shown_pos() + delta;
+    /// Goes where the parent takes it, off the screen too.
+    fn follow_to(&mut self, target: Point<f64, Logical>) {
         self.set_logical_pos(target);
         self.follow = target - self.logical_pos;
         // Leave no rounding error from the conversions behind.
@@ -329,7 +335,15 @@ impl<W: LayoutElement> FloatingSpace<W> {
     /// Moves an attached dialog along with its parent.
     pub fn follow_by(&mut self, id: &W::Id, delta: Point<f64, Logical>) {
         if let Some(idx) = self.idx_of(id) {
-            self.data[idx].follow_by(delta);
+            let target = self.data[idx].shown_pos() + delta;
+            self.data[idx].follow_to(target);
+        }
+    }
+
+    /// Puts an attached dialog at a place that it got from its parent.
+    pub fn follow_to(&mut self, id: &W::Id, target: Point<f64, Logical>) {
+        if let Some(idx) = self.idx_of(id) {
+            self.data[idx].follow_to(target);
         }
     }
 

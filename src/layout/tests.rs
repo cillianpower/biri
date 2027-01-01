@@ -9525,3 +9525,58 @@ fn a_background_that_shows_everything_under_it_is_not_drawn() {
         assert_eq!(workspace.render_background().is_some(), drawn, "{alpha}");
     }
 }
+
+/// How far the middle of window 4 is from the middle of window 1.
+fn dialog_off_parent(layout: &Layout<TestWindow>) -> Point<f64, Logical> {
+    let ws = layout.active_workspace().unwrap();
+    let center = |id| {
+        let mut tiles = ws.tiles_with_render_positions();
+        let (tile, pos, _) = tiles.find(|(t, _, _)| *t.window().id() == id).unwrap();
+        pos + tile.animated_tile_size().downscale(2.).to_point()
+    };
+    center(4) - center(1)
+}
+
+#[test]
+fn modal_dialog_stays_over_its_parent_when_the_scale_changes() {
+    let mut layout = dialog_over_tiled(true);
+    let before = dialog_off_parent(&layout);
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::SetOutputScale { id: 1, scale: 2. },
+            Op::Communicate(1),
+            Op::Communicate(2),
+            Op::Communicate(3),
+            Op::Communicate(4),
+            Op::CompleteAnimations,
+            Op::AdvanceAnimations { msec_delta: 1 },
+        ],
+    );
+    let off = dialog_off_parent(&layout) - before;
+    assert!(off.x.abs() < 1. && off.y.abs() < 1., "moved by {off:?}");
+}
+
+#[test]
+fn modal_dialog_can_change_its_size_while_off_the_screen() {
+    let mut layout = dialog_over_tiled(true);
+    let gap = shown_x(&layout, 4) - shown_x(&layout, 1);
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::FocusWindow(3),
+            Op::CompleteAnimations,
+            Op::AdvanceAnimations { msec_delta: 1 },
+            Op::SetWindowWidth {
+                id: Some(4),
+                change: SizeChange::SetFixed(300),
+            },
+            Op::Communicate(4),
+            Op::FocusWindow(1),
+            Op::CompleteAnimations,
+            Op::AdvanceAnimations { msec_delta: 1 },
+        ],
+    );
+    let after = shown_x(&layout, 4) - shown_x(&layout, 1);
+    assert!((after - gap).abs() < 1., "{after} instead of {gap}");
+}
