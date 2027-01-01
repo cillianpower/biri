@@ -698,6 +698,7 @@ The active window is drawn on top of its neighbors, so normally only its shadow 
 With this setting, both shadows stay visible and fade between `color` and `inactive-color` along with the [`focus-ring` animation](./Configuration:-Animations.md#focus-ring-biri).
 Combine it with a transparent `inactive-color` (for example `"#0000"`) so that only the focused window casts a shadow, otherwise inactive windows' shadows also fall on the active one.
 The shadow is still kept off its own window, popups and focus rings stay above shadows, and floating windows are not affected.
+It is also kept off the active window while that is maximized to the edges or fullscreen.
 It has no effect together with `draw-behind-window true`.
 
 ```kdl

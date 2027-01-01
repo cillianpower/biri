@@ -3415,7 +3415,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         // change, which reorders the tiles, cross-fades the shadows instead of flipping which one
         // is on top. What goes above a tile's own shadow (popups, focus ring, border) goes in a
         // pass above that. This matches the loop below.
-        for above_shadows in [true, false] {
+        let render_separately = |mut ctx: RenderCtx<R>, above_shadows, push: &mut dyn FnMut(_)| {
             let mut first = true;
             for (col, col_pos) in self.columns_with_render_positions() {
                 if layer.is_normal() == col.is_moving_between_workspaces() {
@@ -3448,6 +3448,17 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                     }
                 }
             }
+        };
+
+        // An active tile that fills the screen has the shadows right below it instead: with one on
+        // top, even if only at the edge, its window can't be scanned out.
+        let active = &self.columns[self.active_column_idx];
+        let shadows_below_active = layer.is_normal() != active.is_moving_between_workspaces()
+            && active.tiles[active.active_tile_idx].expanded_progress() >= 1.;
+
+        render_separately(ctx.r(), true, push);
+        if !shadows_below_active {
+            render_separately(ctx.r(), false, push);
         }
 
         let mut first = true;
@@ -3476,6 +3487,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 // And now the drawing logic.
 
                 // For the active tile (which comes first), draw the focus ring.
+                let is_active = first;
                 let focus_ring = focus_ring && first;
                 first = false;
 
@@ -3493,6 +3505,10 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 tile.render(ctx.r(), tile_pos, xray_pos, focus_ring, true, &mut |elem| {
                     push(elem.into())
                 });
+
+                if is_active && shadows_below_active {
+                    render_separately(ctx.r(), false, push);
+                }
             }
         }
     }

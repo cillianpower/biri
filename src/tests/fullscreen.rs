@@ -1,11 +1,13 @@
 use client::ClientId;
 use insta::assert_snapshot;
 use niri_config::Config;
-use smithay::utils::Point;
+use smithay::backend::renderer::element::{Element as _, Id};
+use smithay::utils::{Point, Rectangle, Scale};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
 use crate::layout::LayoutElement as _;
+use crate::render_helpers::{RenderCtx, RenderTarget};
 
 // Sets up a fixture with two outputs and 100×100 window.
 fn set_up() -> (Fixture, ClientId, WlSurface) {
@@ -383,4 +385,64 @@ fn maximized_min_size() {
     size: 2000 × 3000, bounds: 1888 × 1048, states: [Maximized, Activated]
     "
     );
+}
+
+/// With anything in front of it, a fullscreen window can't go straight to the screen.
+#[test]
+fn egl_nothing_is_in_front_of_a_fullscreen_window() {
+    let config = r#"
+        hotkey-overlay { skip-at-startup; }
+        layout {
+            shadow {
+                on
+                draw-above-other-windows true
+            }
+        }
+    "#;
+    let (mut f, id, _) = set_up_with_config(Config::parse_mem(config).unwrap());
+
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.set_size(900, 1000);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let mut renderer = effect_buffer::renderer();
+    let mut in_front = |f: &mut Fixture| {
+        f.niri_complete_animations();
+        let output = f.niri_output(1);
+        let niri = f.niri();
+        niri.update_render_elements(Some(&output));
+        let focus = niri.layout.focus().unwrap();
+        let id = Id::from_wayland_resource(focus.toplevel().wl_surface());
+        let ctx = RenderCtx {
+            renderer: &mut renderer,
+            target: RenderTarget::Output,
+            xray: None,
+            shader_time: 0.,
+        };
+        let elements = niri.render_to_vec(ctx, &output, false);
+        let place = elements.iter().position(|elem| *elem.id() == id).unwrap();
+        let screen = Rectangle::from_size((1920, 1080).into());
+        elements[..place]
+            .iter()
+            .map(|elem| elem.geometry(Scale::from(1.)))
+            .filter(|geo| geo.overlaps(screen))
+            .collect::<Vec<_>>()
+    };
+    // The shadows, its own and that of its neighbour.
+    assert_ne!(in_front(&mut f), []);
+
+    let window = f.niri().layout.focus().unwrap().window.clone();
+    f.niri().layout.set_fullscreen(&window, true);
+    f.double_roundtrip(id);
+    let window = f.client(id).window(&surface);
+    window.set_size(1920, 1080);
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    assert_eq!(in_front(&mut f), []);
 }
