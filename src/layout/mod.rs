@@ -2138,7 +2138,9 @@ impl<W: LayoutElement> Layout<W> {
             .filter(|(_, _, visible)| *visible)
             .map(|(tile, _, _)| tile.window());
 
-        moving_window.chain(visible_windows)
+        moving_window
+            .chain(mon.visible_sticky_windows())
+            .chain(visible_windows)
     }
 
     /// Animated decorations on workspaces actually drawn on this output. Keep this separate

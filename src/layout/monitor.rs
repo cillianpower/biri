@@ -585,6 +585,11 @@ impl<W: LayoutElement> Monitor<W> {
         }
     }
 
+    pub(super) fn visible_sticky_windows(&self) -> impl Iterator<Item = &W> {
+        let tiles = self.sticky_visible().then(|| self.sticky.tiles());
+        tiles.into_iter().flatten().map(|tile| tile.window())
+    }
+
     /// Whether there are sticky windows to show.
     fn sticky_visible(&self) -> bool {
         !self.floating_hidden && !self.sticky.is_empty()

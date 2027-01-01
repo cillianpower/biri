@@ -5557,6 +5557,19 @@ fn sticky_windows_are_hit_where_they_are_drawn() {
 }
 
 #[test]
+fn sticky_windows_are_among_the_visible_ones() {
+    let mut layout = hidden_sticky_setup();
+    let visible = |layout: &Layout<TestWindow>| {
+        let output = layout.active_output().unwrap();
+        let windows = layout.visible_windows_for_output(output);
+        windows.map(|win| *win.id()).collect::<Vec<_>>()
+    };
+    assert_eq!(visible(&layout), [2]);
+    check_ops_on_layout(&mut layout, [Op::UnhideFloatingWindows]);
+    assert_eq!(visible(&layout), [3, 2]);
+}
+
+#[test]
 fn hide_floating_windows_hides_sticky_windows() {
     let layout = hidden_sticky_setup();
     assert_eq!(floating_visible_per_workspace(&layout), [false, false]);
