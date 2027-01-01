@@ -109,7 +109,7 @@ impl Headless {
             }
             let passes = global_shader_pass_sources(&config.global_shader);
             shaders::set_custom_global_passes(renderer, &passes);
-            let chains = scoped_shader_chains(&config);
+            let chains = scoped_shader_chains(&config, |p| niri.scoped_shader_file(p));
             shaders::set_scoped_programs(renderer, &chains);
             drop(config);
 

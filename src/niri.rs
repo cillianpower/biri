@@ -238,6 +238,9 @@ pub struct Niri {
     /// `None` = not yet computed this load.
     pub global_shader_caps: Cell<Option<niri_config::GlobalShaderCaps>>,
 
+    /// What the files of scoped shaders said when those were last compiled, by configured path.
+    pub scoped_shader_files: RefCell<HashMap<String, Option<String>>>,
+
     /// Shared origin for per-window scoped shaders' `niri_time`. Set once at startup and never
     /// reset, so all window shaders animate in-phase off one monotonic real-seconds clock. Unlike
     /// the global shader's per-output `global_shader_start`, this is compositor-global because
@@ -2405,13 +2408,18 @@ impl State {
             shaders_changed = true;
         }
 
-        if config.region_shaders != old_config.region_shaders
+        // The files of region, output and window shaders aren't watched, so look at them now.
+        let shader_files_changed = (self.niri.scoped_shader_files.borrow().iter())
+            .any(|(path, text)| read_scoped_shader_path(path) != *text);
+        if shader_files_changed
+            || config.region_shaders != old_config.region_shaders
             || config.window_rules != old_config.window_rules
             || config.window_shaders != old_config.window_shaders
             || config.output_shaders != old_config.output_shaders
             || output_shaders_changed
         {
-            let chains = scoped_shader_chains(&config);
+            self.niri.scoped_shader_files.borrow_mut().clear();
+            let chains = scoped_shader_chains(&config, |p| self.niri.scoped_shader_file(p));
             self.backend.with_primary_renderer(|renderer| {
                 shaders::set_scoped_programs(renderer, &chains);
             });
@@ -2435,6 +2443,7 @@ impl State {
                     );
                 }
             }
+            window_rules_changed |= shader_files_changed;
             shaders_changed = true;
         }
 
@@ -3472,6 +3481,7 @@ impl Niri {
         let mut niri = Self {
             config,
             global_shader_caps: Cell::new(None),
+            scoped_shader_files: RefCell::default(),
             window_shader_start: std::time::Instant::now(),
             config_file_output_config,
             config_file_watcher: None,
@@ -5541,7 +5551,7 @@ impl Niri {
         // it runs every frame, from both the render path and the redraw gate.
         if let Some(selected) = &selected {
             if let Some(preset) = config.output_shaders.iter().find(|p| &p.name == selected) {
-                return preset.pass_sources(&read_scoped_shader_path);
+                return preset.pass_sources(&|p| self.scoped_shader_file(p));
             }
         }
 
@@ -5551,7 +5561,19 @@ impl Niri {
         let Some(shader) = &out_config.shader else {
             return Vec::new();
         };
-        shader.pass_sources(&config.output_shaders, &read_scoped_shader_path)
+        shader.pass_sources(&config.output_shaders, &|p| self.scoped_shader_file(p))
+    }
+
+    /// What a shader `path` said when the shaders were compiled. Every frame asks for it, and
+    /// there's only a program for that text, also when the file has changed since.
+    pub(crate) fn scoped_shader_file(&self, path: &str) -> Option<String> {
+        let mut files = self.scoped_shader_files.borrow_mut();
+        if let Some(text) = files.get(path) {
+            return text.clone();
+        }
+        let text = read_scoped_shader_path(path);
+        files.insert(path.to_owned(), text.clone());
+        text
     }
 
     pub fn update_shaders(&mut self) {
@@ -6075,7 +6097,7 @@ impl Niri {
                     .iter()
                     .filter(|r| r.output.as_deref().map_or(true, |want| out_name == want))
                     .map(|r| {
-                        let chain = r.pass_sources(read_scoped_shader_path);
+                        let chain = r.pass_sources(|p| self.scoped_shader_file(p));
                         (r.geometry.clone(), chain)
                     })
                     .collect()
@@ -7138,7 +7160,7 @@ impl Niri {
                     if r.output.as_deref().map_or(false, |want| out_name != want) {
                         return false;
                     }
-                    let chain = r.pass_sources(read_scoped_shader_path);
+                    let chain = r.pass_sources(|p| self.scoped_shader_file(p));
                     niri_config::GlobalShaderCaps::scan_chain(&chain).is_animating()
                 })
             };
@@ -9992,9 +10014,9 @@ pub(crate) fn global_shader_source(cfg: &niri_config::GlobalShader) -> Option<St
 }
 
 /// Read a scoped/region shader `path` to its file contents (expanding `~`). Returns `None` if the
-/// path cannot be expanded or read. This is the single source of truth for resolving a scoped
-/// shader path: the `scoped_key` computed at compile time (`scoped_shader_chains`) must match the
-/// one looked up at render time, so all `pass_sources` call sites resolve paths through this fn.
+/// path cannot be expanded or read. The `scoped_key` computed at compile time
+/// (`scoped_shader_chains`) must match the one looked up at render time, so rendering goes through
+/// `Niri::scoped_shader_file`, which keeps the text that was compiled.
 pub(crate) fn read_scoped_shader_path(p: &str) -> Option<String> {
     let path = match expand_home(std::path::Path::new(p)) {
         Ok(Some(e)) => e,
@@ -10005,31 +10027,34 @@ pub(crate) fn read_scoped_shader_path(p: &str) -> Option<String> {
 }
 
 /// Resolve every configured scoped shader (region shaders + window-rule shaders) into its
-/// `(source, hyprland)` pass list, reading any `path` files. The list is the full set compiled
-/// into `Shaders.scoped` (dedupe is by key inside `set_scoped_programs`).
-pub(crate) fn scoped_shader_chains(config: &niri_config::Config) -> Vec<Vec<(String, bool)>> {
+/// `(source, hyprland)` pass list, with `read` for any `path` files. The list is the full set
+/// compiled into `Shaders.scoped` (dedupe is by key inside `set_scoped_programs`).
+pub(crate) fn scoped_shader_chains(
+    config: &niri_config::Config,
+    read: impl Fn(&str) -> Option<String>,
+) -> Vec<Vec<(String, bool)>> {
     let mut chains: Vec<Vec<(String, bool)>> = config
         .region_shaders
         .iter()
-        .map(|r| r.pass_sources(read_scoped_shader_path))
+        .map(|r| r.pass_sources(&read))
         .collect();
     for rule in &config.window_rules {
         if let Some(shader) = &rule.shader {
-            let chain = shader.pass_sources(read_scoped_shader_path);
+            let chain = shader.pass_sources(&read);
             if !chain.is_empty() {
                 chains.push(chain);
             }
         }
     }
     for preset in &config.window_shaders {
-        let chain = preset.pass_sources(read_scoped_shader_path);
+        let chain = preset.pass_sources(&read);
         if !chain.is_empty() {
             chains.push(chain);
         }
     }
     for out in &config.outputs.0 {
         if let Some(shader) = &out.shader {
-            let chain = shader.pass_sources(&config.output_shaders, &read_scoped_shader_path);
+            let chain = shader.pass_sources(&config.output_shaders, &read);
             if !chain.is_empty() {
                 chains.push(chain);
             }
@@ -10037,7 +10062,7 @@ pub(crate) fn scoped_shader_chains(config: &niri_config::Config) -> Vec<Vec<(Str
     }
     // Compile every preset eagerly so cycle-output-shader never stalls on a recompile.
     for preset in &config.output_shaders {
-        let chain = preset.pass_sources(&read_scoped_shader_path);
+        let chain = preset.pass_sources(&read);
         if !chain.is_empty() {
             chains.push(chain);
         }

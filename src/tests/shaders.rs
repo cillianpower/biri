@@ -1,7 +1,9 @@
 use niri_config::Config;
 
 use super::Fixture;
+use crate::niri::OutputRenderElements;
 use crate::render_helpers::shaders::Shaders;
+use crate::render_helpers::{RenderCtx, RenderTarget};
 
 #[test]
 fn egl_headless_shaders_startup_and_reload() {
@@ -111,6 +113,75 @@ fn egl_headless_shaders_startup_and_reload() {
     assert!(cleared.0.is_empty());
     assert!(cleared.1.is_empty());
     assert!(cleared.2.is_empty());
+}
+
+/// The files of region and output shaders are read when the config is loaded, not for every frame.
+#[test]
+fn egl_shader_files_are_what_they_were_when_compiled() {
+    let sh = xshell::Shell::new().unwrap();
+    let dir = sh.create_temp_dir().unwrap();
+    let path = dir.path().join("effect.frag");
+    let write = |value: &str| {
+        let source = format!("vec4 global_color(vec3 c) {{ return vec4({value}); }}");
+        sh.write_file(&path, source).unwrap();
+    };
+    write("0.1");
+    let config = || {
+        let config = format!(
+            r#"
+            region-shader {{
+                geometry x=0 y=0 width=100 height=100
+                path "{0}"
+            }}
+            output "headless-1" {{
+                shader {{ path "{0}"; }}
+            }}
+            "#,
+            path.display()
+        );
+        Config::parse_mem(&config).unwrap()
+    };
+    let mut f = Fixture::with_config(config());
+    f.add_output(1, (1920, 1080));
+    let output = f.niri_output(1);
+
+    let mut drawn = |reload: bool| {
+        let state = f.niri_state();
+        if reload {
+            state.reload_config(Ok(config()));
+        }
+        let niri = &mut state.niri;
+        niri.update_render_elements(Some(&output));
+        let source = niri.output_shader_chain(&output).pop().map(|pass| pass.0);
+        let elements = state.backend.with_primary_renderer(|renderer| {
+            let ctx = RenderCtx {
+                renderer,
+                target: RenderTarget::Output,
+                xray: None,
+                shader_time: 0.,
+            };
+            let elements = niri.render_to_vec(ctx, &output, false);
+            let scoped = |elem: &&OutputRenderElements<_>| {
+                matches!(elem, OutputRenderElements::ScopedShader(_))
+            };
+            elements.iter().filter(scoped).count()
+        });
+        (elements.unwrap(), source)
+    };
+    let source = |value: &str| {
+        let source = format!("vec4 global_color(vec3 c) {{ return vec4({value}); }}");
+        Some(source)
+    };
+    assert_eq!(drawn(false), (2, source("0.1")));
+
+    // There is no program for what the file says now.
+    write("0.2");
+    assert_eq!(drawn(false), (2, source("0.1")));
+    assert_eq!(drawn(true), (2, source("0.2")));
+
+    sh.remove_path(&path).unwrap();
+    assert_eq!(drawn(false), (2, source("0.2")));
+    assert_eq!(drawn(true), (0, None));
 }
 
 #[test]

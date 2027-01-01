@@ -662,7 +662,8 @@ mod shader_state_tests {
             "##,
         )
         .unwrap();
-        let chains = crate::niri::scoped_shader_chains(&config);
+        let chains =
+            crate::niri::scoped_shader_chains(&config, crate::niri::read_scoped_shader_path);
         assert!(chains.iter().any(|c| c[0].0.contains("bgra")));
     }
 
