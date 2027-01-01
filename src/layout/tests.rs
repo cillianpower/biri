@@ -9481,6 +9481,23 @@ fn modal_dialog_scrolls_with_its_parent_and_back() {
     assert!((shown_x(&layout, 4) - start).abs() < 1.);
 }
 
+/// A frame is drawn for the time it is going to be shown at, after the animations last advanced.
+#[test]
+fn modal_dialog_is_over_its_parent_in_the_frame_that_is_drawn() {
+    let mut layout = dialog_over_tiled(true);
+    let gap = shown_x(&layout, 4) - shown_x(&layout, 1);
+    check_ops_on_layout(
+        &mut layout,
+        [Op::FocusWindow(3), Op::AdvanceAnimations { msec_delta: 50 }],
+    );
+
+    let now = layout.clock.now_unadjusted();
+    layout.clock.set_unadjusted(now + Duration::from_millis(8));
+    layout.update_render_elements(None);
+    let drawn = shown_x(&layout, 4) - shown_x(&layout, 1);
+    assert!((drawn - gap).abs() < 1., "{drawn} instead of {gap}");
+}
+
 #[test]
 fn dialog_that_is_not_modal_stays_and_does_not_block() {
     let mut layout = dialog_over_tiled(false);

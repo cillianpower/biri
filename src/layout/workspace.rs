@@ -515,6 +515,9 @@ impl<W: LayoutElement> Workspace<W> {
         layer: RenderLayer,
         spot: Option<PointerSpot>,
     ) {
+        // The time has moved on to when the frame will be shown, and the parents with it.
+        self.move_attached_dialogs();
+
         self.scrolling.update_render_elements(
             is_active && !self.floating_is_active.get(),
             layer,
