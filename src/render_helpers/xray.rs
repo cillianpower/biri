@@ -178,6 +178,10 @@ pub struct XrayElement {
     program: Option<GlesTexProgram>,
     alpha_mask: Option<XrayAlphaMask>,
     alpha: f32,
+    /// What it is clipped to, with the radius of its corners, in the coordinates of `geometry`.
+    clip: (Rectangle<f64, Logical>, CornerRadius),
+    /// How large it is drawn in the end.
+    zoom: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -362,6 +366,8 @@ impl Xray {
                     program: program.clone(),
                     alpha_mask,
                     alpha: 1.,
+                    clip: (clip_geo, corner_radius),
+                    zoom,
                 };
                 push(elem);
 
@@ -452,6 +458,8 @@ impl Xray {
                 program: program.clone(),
                 alpha_mask,
                 alpha,
+                clip: (clip_geo, corner_radius),
+                zoom,
             };
             push(elem);
         }
@@ -506,11 +514,88 @@ impl Element for XrayElement {
         self.alpha
     }
 
-    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        // FIXME: if bg_color alpha is 1 then compute opaque regions here taking corners into
-        // account
-        OpaqueRegions::default()
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        // An opaque background color fills whatever the texture leaves. The shader puts it there.
+        let is_opaque = self.program.is_some()
+            && self.bg_color.is_opaque()
+            && self.alpha == 1.
+            && self.alpha_mask.is_none()
+            && self.subregion.is_none();
+        if !is_opaque {
+            return OpaqueRegions::default();
+        }
+
+        let (clip, radius) = self.clip;
+        opaque_parts(clip, radius, self.geometry(scale), scale, self.zoom).collect()
     }
+}
+
+/// What is surely opaque of an element that fills `within` and is clipped to a rounded rectangle,
+/// relative to the element and before it is drawn at `zoom`.
+fn opaque_parts(
+    clip: Rectangle<f64, Logical>,
+    radius: CornerRadius,
+    within: Rectangle<i32, Physical>,
+    scale: Scale<f64>,
+    zoom: f64,
+) -> impl Iterator<Item = Rectangle<i32, Physical>> {
+    // Inwards, and a pixel more, as the edge itself can be blended.
+    let mut margin = 1;
+    let mut inner = within;
+    if zoom != 1. {
+        // Zooming rounds a part's place and its size each by themselves, and the element's too. So the
+        // part can end a pixel and a half further out than it should, also past the element.
+        margin = (2.5 / zoom).ceil() as i32;
+        inner.size.w = i32::max(inner.size.w - margin, 0);
+        inner.size.h = i32::max(inner.size.h - margin, 0);
+    }
+
+    opaque_within_corners(clip, radius)
+        .into_iter()
+        .filter_map(move |rect| {
+            let rect = rect.to_physical(scale);
+            let loc = rect.loc;
+            let end = rect.loc + rect.size;
+            let loc = Point::new(loc.x.ceil() as i32 + margin, loc.y.ceil() as i32 + margin);
+            let end = Point::new(end.x.floor() as i32 - margin, end.y.floor() as i32 - margin);
+            if end.x <= loc.x || end.y <= loc.y {
+                return None;
+            }
+            let mut rect = Rectangle::from_extremities(loc, end).intersection(inner)?;
+            rect.loc -= within.loc;
+            Some(rect)
+        })
+}
+
+/// The parts of a rounded rectangle that its corners don't reach: a band across it from side to side
+/// and the ones above and below, between the corners.
+fn opaque_within_corners(
+    rect: Rectangle<f64, Logical>,
+    radius: CornerRadius,
+) -> [Rectangle<f64, Logical>; 3] {
+    let (w, h) = (rect.size.w, rect.size.h);
+    let top = f64::from(f32::max(radius.top_left, radius.top_right)).min(h);
+    let bottom = f64::from(f32::max(radius.bottom_left, radius.bottom_right)).min(h);
+    let band = |left: f32, right: f32, y: f64, height: f64| {
+        let (left, right) = (f64::from(left), f64::from(right));
+        let loc = rect.loc + Point::new(left, y);
+        Rectangle::new(loc, Size::new(f64::max(w - left - right, 0.), height))
+    };
+    if top + bottom > h {
+        // A corner at the top of one side reaches below the top of a corner on the other.
+        let left = f32::max(radius.top_left, radius.bottom_left);
+        let right = f32::max(radius.top_right, radius.bottom_right);
+        return [
+            band(left, right, h - bottom, top + bottom - h),
+            band(radius.top_left, radius.top_right, 0., h - bottom),
+            band(radius.bottom_left, radius.bottom_right, top, h - top),
+        ];
+    }
+    [
+        band(0., 0., top, h - top - bottom),
+        band(radius.top_left, radius.top_right, 0., top),
+        band(radius.bottom_left, radius.bottom_right, h - bottom, bottom),
+    ]
 }
 
 impl RenderElement<GlesRenderer> for XrayElement {
@@ -615,5 +700,111 @@ impl<'render> RenderElement<TtyRenderer<'render>> for XrayElement {
             cache,
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn element(clip: Rectangle<f64, Logical>, radius: f32) -> XrayElement {
+        XrayElement {
+            buffer: Rc::new(RefCell::new(EffectBuffer::new())),
+            id: Id::new(),
+            geometry: clip,
+            src: Rectangle::default(),
+            subregion: None,
+            input_to_clip_geo: Mat3::IDENTITY,
+            clip_geo_size: Vec2::ONE,
+            corner_radius: CornerRadius::from(radius),
+            scale: 1.,
+            blur: true,
+            noise: 0.,
+            saturation: 1.,
+            brightness: 1.,
+            contrast: 1.,
+            bg_color: Color32F::BLACK,
+            program: None,
+            alpha_mask: None,
+            alpha: 1.,
+            clip: (clip, CornerRadius::from(radius)),
+            zoom: 1.,
+        }
+    }
+
+    #[test]
+    fn opaque_parts_stay_clear_of_the_corners() {
+        let rect = Rectangle::new(Point::new(10., 20.), Size::new(300., 200.));
+        let radius = CornerRadius {
+            top_left: 12.,
+            top_right: 20.,
+            bottom_right: 0.,
+            bottom_left: 8.,
+        };
+        let parts = opaque_within_corners(rect, radius);
+        let covered = |x: f64, y: f64| parts.iter().any(|r| r.contains(Point::new(x, y)));
+        // The corners' own squares are left out, and all the rest is in, once.
+        assert!(!covered(11., 21.) && !covered(21., 31.));
+        assert!(!covered(309., 21.) && !covered(291., 39.));
+        assert!(!covered(11., 219.));
+        assert!(covered(309., 219.) && covered(23., 21.) && covered(160., 120.));
+        let area: f64 = parts.iter().map(|r| r.size.w * r.size.h).sum();
+        assert_eq!(area, 300. * 200. - (32. * 20.) - (8. * 8.));
+
+        // Corners that take up all of it leave nothing, and nothing negative.
+        for part in opaque_within_corners(rect, CornerRadius::from(400.)) {
+            assert!(part.size.w * part.size.h == 0. && part.size.w >= 0. && part.size.h >= 0.);
+        }
+    }
+
+    #[test]
+    fn corners_that_reach_past_each_other_are_left_out() {
+        let rect = Rectangle::from_size(Size::new(200., 40.));
+        let radius = CornerRadius {
+            top_left: 30.,
+            top_right: 0.,
+            bottom_right: 30.,
+            bottom_left: 0.,
+        };
+        for part in opaque_within_corners(rect, radius) {
+            for corner in [Point::new(0., 0.), Point::new(170., 10.)] {
+                let corner = Rectangle::new(corner, Size::new(30., 30.));
+                assert!(part.intersection(corner).is_none_or(|x| x.is_empty()));
+            }
+        }
+    }
+
+    #[test]
+    fn zoomed_out_the_opaque_parts_stay_within_what_is_drawn() {
+        for zoom in [0.25, 0.35, 0.5, 0.62, 0.75] {
+            for (x, w) in (0..400).map(|i| (i % 7, 500 + i)) {
+                // Cropped on the right, where the clip goes on.
+                let within = Rectangle::new(Point::new(x, 0), Size::new(w, 300));
+                let clip = Rectangle::new(Point::new(f64::from(x), 0.), Size::new(1200., 300.));
+                let radius = CornerRadius::from(12.);
+                let parts = opaque_parts(clip, radius, within, Scale::from(1.), zoom);
+                let mut any = false;
+                for part in parts {
+                    any = true;
+                    // As a RescaleRenderElement does.
+                    let part = part.to_f64().upscale(zoom).to_i32_round::<i32>();
+                    let drawn = within.to_f64().upscale(zoom).to_i32_round::<i32>();
+                    let end = part.loc + part.size;
+                    assert!(end.x <= drawn.size.w, "{zoom} {within:?} {part:?}");
+                    assert!(end.y < drawn.size.h, "{zoom} {within:?} {part:?}");
+                    assert!(part.loc.y >= 1, "{zoom} {within:?} {part:?}");
+                }
+                assert!(any);
+            }
+        }
+    }
+
+    #[test]
+    fn without_the_shader_nothing_is_said_to_be_opaque() {
+        let clip = Rectangle::new(Point::new(0., 0.), Size::new(300., 200.));
+        // The background color is the shader's to draw.
+        assert!(element(clip, 0.)
+            .opaque_regions(Scale::from(1.5))
+            .is_empty());
     }
 }
