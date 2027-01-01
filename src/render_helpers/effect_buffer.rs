@@ -48,6 +48,8 @@ struct Elements {
     /// Whether the list has been cleared since: it is not that there is nothing to render, there is
     /// just nothing to render it from.
     cleared: bool,
+    /// Whether there was something in the list when it was cleared.
+    cleared_some: bool,
 }
 
 /// The elements rendered at one size.
@@ -227,8 +229,16 @@ impl EffectBuffer {
 
     /// Drops the elements, which keep other things alive. What was rendered of them stays.
     pub fn clear_elements(&mut self) {
+        if !self.elements.cleared {
+            self.elements.cleared_some = !self.elements.list.is_empty();
+        }
         self.elements.list.clear();
         self.elements.cleared = true;
+    }
+
+    /// Whether nothing is in it: then there is nothing to see of it either.
+    pub fn is_empty(&self) -> bool {
+        self.elements.list.is_empty() && !(self.elements.cleared && self.elements.cleared_some)
     }
 
     pub fn prepare(&mut self, renderer: &mut GlesRenderer, blur: bool) -> bool {

@@ -278,7 +278,10 @@ impl Xray {
                 let buffer = &self.buffers.background_for(*ws_id)[ctx.target as usize];
                 let mut background = buffer.borrow_mut();
                 let prev = background.commit(blur);
-                if !background.prepare(ctx.renderer, blur) {
+                // With a wallpaper in the backdrop there is usually nothing here, and that would be drawn
+                // over all of the element.
+                let is_empty = bg_color.a() == 0. && background.is_empty();
+                if !is_empty && !background.prepare(ctx.renderer, blur) {
                     continue;
                 }
                 if background.commit(blur) != prev {
@@ -369,7 +372,9 @@ impl Xray {
                     clip: (clip_geo, corner_radius),
                     zoom,
                 };
-                push(elem);
+                if !is_empty {
+                    push(elem);
+                }
 
                 // In the overview, the workspace's own part of the backdrop.
                 let within = self.pictures.within(*ws_id);

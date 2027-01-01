@@ -344,6 +344,23 @@ fn egl_a_buffer_out_of_sight_is_kept() {
     assert!(buffer.damage_since(false, Some(before)).is_none());
 }
 
+/// Nothing in it is known without drawing it, also after the frame, when the elements are gone.
+#[test]
+fn egl_a_buffer_knows_when_it_is_empty() {
+    let mut renderer = renderer();
+    let mut buffer = EffectBuffer::new();
+    assert!(buffer.is_empty());
+    fill(&mut renderer, &mut buffer, 64, 48, false);
+    assert!(!buffer.is_empty());
+    buffer.clear_elements();
+    buffer.clear_elements();
+    assert!(!buffer.is_empty());
+    buffer.elements();
+    assert!(buffer.is_empty());
+    buffer.clear_elements();
+    assert!(buffer.is_empty());
+}
+
 /// One buffer serves elements that blur it and elements that don't, in one frame and in any order.
 #[test]
 fn egl_blurred_and_sharp_users_share_a_buffer() {
