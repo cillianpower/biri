@@ -4349,20 +4349,25 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         // Refresh the per-monitor `isolated` flag from config (it may have been toggled on reload),
-        // and immediately drop isolated outputs out of the overview.
+        // and immediately take outputs out of the overview, or into it.
+        let mut isolated_changed = false;
         if let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set {
             for mon in monitors {
-                mon.isolated = mon
+                let isolated = mon
                     .output
                     .user_data()
                     .get::<OutputName>()
                     .and_then(|name| config.outputs.find(name))
                     .is_some_and(|c| c.isolated);
-                mon.overview_open &= !mon.isolated;
+                isolated_changed |= mon.isolated != isolated;
+                mon.isolated = isolated;
             }
         }
 
         self.update_options(Options::from_config(config));
+        if isolated_changed {
+            self.set_monitors_overview_state();
+        }
     }
 
     fn update_options(&mut self, options: Options) {

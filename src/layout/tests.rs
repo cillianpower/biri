@@ -7420,6 +7420,23 @@ fn a_dragged_window_has_the_size_of_the_zoom_right_now() {
 }
 
 #[test]
+fn an_output_goes_into_the_open_overview_when_it_stops_being_isolated() {
+    let mut layout = check_ops([Op::AddOutput(1)]);
+    let config = |text: &str| Config::parse_mem(text).unwrap();
+    let in_overview = |layout: &Layout<TestWindow>| {
+        let mon = layout.active_monitor_ref().unwrap();
+        mon.overview_progress_value().is_some()
+    };
+    layout.update_config(&config(r#"output "output1" { isolated; }"#));
+    layout.toggle_overview();
+    layout.verify_invariants();
+    assert!(!in_overview(&layout));
+    layout.update_config(&config(""));
+    layout.verify_invariants();
+    assert!(in_overview(&layout));
+}
+
+#[test]
 fn zoom_target_unclamped_without_consolidated_carousel() {
     let mut layout = Layout::<TestWindow>::default();
 
