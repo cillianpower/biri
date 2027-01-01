@@ -5,7 +5,7 @@ use smithay::backend::egl::native::EGLSurfacelessDisplay;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
-use smithay::backend::renderer::{Bind, ExportMem, ImportMem, Offscreen, Renderer, Texture};
+use smithay::backend::renderer::{Bind, ExportMem, Frame, ImportMem, Offscreen, Renderer, Texture};
 use smithay::utils::{Rectangle, Scale, Size, Transform};
 
 use crate::render_helpers::blur::{Blur, BlurOptions};
@@ -19,7 +19,7 @@ const OPTIONS: BlurOptions = BlurOptions {
     offset: 2.,
 };
 
-fn renderer() -> GlesRenderer {
+pub fn renderer() -> GlesRenderer {
     let mut renderer = unsafe {
         let display = EGLDisplay::new(EGLSurfacelessDisplay).unwrap();
         GlesRenderer::new(EGLContext::new(&display).unwrap()).unwrap()
@@ -245,6 +245,103 @@ fn egl_blur_from_half_size_looks_like_full_size() {
         assert!(worst <= most, "{w}x{h}: a pixel is {worst} of 255 off");
         assert!(mean <= most_mean, "{w}x{h}: {mean} of 255 off on average");
     }
+}
+
+/// Drawn at the full size, the picture ends at its edges: the left one has nothing of the right one.
+#[test]
+fn egl_the_edges_do_not_wrap_around() {
+    let mut renderer = renderer();
+    let (w, h) = (256, 192);
+    for turned in [false, true] {
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let far = if turned {
+                    i / w >= h / 2
+                } else {
+                    i % w >= w / 2
+                };
+                [if far { 255 } else { 0 }; 3].into_iter().chain([255])
+            })
+            .collect();
+        let texture = renderer
+            .import_memory(&pixels, Fourcc::Abgr8888, (w, h).into(), false)
+            .unwrap();
+        let picture =
+            TextureBuffer::from_texture(&renderer, texture, 1., Transform::Normal, vec![]);
+        let kind = Kind::Unspecified;
+        let elem =
+            TextureRenderElement::from_texture_buffer(picture, (0., 0.), 1., None, None, kind);
+
+        let mut buffer = EffectBuffer::new();
+        buffer.update_size(Size::from((w, h)), Scale::from(1.));
+        buffer.update_blur_options(OPTIONS);
+        buffer
+            .elements()
+            .push(PrimaryGpuTextureRenderElement(elem).into());
+        assert!(buffer.prepare(&mut renderer, true));
+
+        let mut target: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, (w, h).into())
+            .unwrap();
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let mut frame = renderer
+            .render(&mut fb, (w, h).into(), Transform::Normal)
+            .unwrap();
+        let texture = buffer.render(&mut frame, true).unwrap();
+        let all = Rectangle::from_size((w, h).into());
+        let src = Rectangle::from_size(texture.size()).to_f64();
+        frame
+            .render_texture_from_to(
+                &texture,
+                src,
+                all,
+                &[all],
+                &[],
+                Transform::Normal,
+                1.,
+                None,
+                &[],
+            )
+            .unwrap();
+        let _ = frame.finish().unwrap();
+        drop(fb);
+
+        let pixels = read(&mut renderer, &target);
+        let value = |x: i32, y: i32| i32::from(pixels[((y * w + x) * 4) as usize]);
+        let (first, last) = if turned {
+            (value(w / 2, 0), value(w / 2, h - 1))
+        } else {
+            (value(0, h / 2), value(w - 1, h / 2))
+        };
+        assert!(first <= 1 && last >= 254, "{turned}: {first}, {last}");
+    }
+}
+
+/// A version is let go of when only the other one is asked for, not when nobody looks for a while:
+/// it would have to be made again in the first frame of a workspace switch.
+#[test]
+fn egl_a_buffer_out_of_sight_is_kept() {
+    let mut renderer = renderer();
+    let mut buffer = buffer(&mut renderer, 64, 48);
+    render(&mut renderer, &mut buffer, true);
+    render(&mut renderer, &mut buffer, false);
+    let before = [true, false].map(|blur| buffer.commit(blur));
+    for _ in 0..1000 {
+        fill(&mut renderer, &mut buffer, 64, 48, false);
+    }
+    render(&mut renderer, &mut buffer, true);
+    render(&mut renderer, &mut buffer, false);
+    // One that is made again can't say what changed.
+    assert!(buffer.damage_since(true, Some(before[0])).is_some());
+    assert!(buffer.damage_since(false, Some(before[1])).is_some());
+
+    let before = buffer.commit(false);
+    for _ in 0..200 {
+        fill(&mut renderer, &mut buffer, 64, 48, false);
+        render(&mut renderer, &mut buffer, true);
+    }
+    render(&mut renderer, &mut buffer, false);
+    assert!(buffer.damage_since(false, Some(before)).is_none());
 }
 
 /// One buffer serves elements that blur it and elements that don't, in one frame and in any order.

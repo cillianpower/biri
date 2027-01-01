@@ -367,6 +367,13 @@ impl Blur {
 
             gl.DisableVertexAttribArray(program.attrib_vert as u32);
 
+            // The result is drawn larger than it is, and repeats unless told otherwise: its edges would
+            // have something of the opposite ones.
+            gl.BindTexture(ffi::TEXTURE_2D, self.textures[0].tex_id());
+            for wrap in [ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T] {
+                gl.TexParameteri(ffi::TEXTURE_2D, wrap, ffi::CLAMP_TO_EDGE as i32);
+            }
+
             gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
             gl.DeleteFramebuffers(fbos.len() as _, fbos.as_ptr());
         })?;

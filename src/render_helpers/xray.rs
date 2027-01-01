@@ -540,12 +540,14 @@ impl Element for XrayElement {
             && self.alpha == 1.
             && self.alpha_mask.is_none()
             && self.subregion.is_none();
-        if !is_opaque {
+        // Zoomed out, an element is cropped and then scaled, and a part's place and its size are rounded
+        // each by themselves: it could end further out than what is drawn.
+        if !is_opaque || self.zoom != 1. {
             return OpaqueRegions::default();
         }
 
         let (clip, radius) = self.clip;
-        opaque_parts(clip, radius, self.geometry(scale), scale, self.zoom).collect()
+        opaque_parts(clip, radius, self.geometry(scale), scale).collect()
     }
 }
 
@@ -568,24 +570,15 @@ fn damage_in_element(
 }
 
 /// What is surely opaque of an element that fills `within` and is clipped to a rounded rectangle,
-/// relative to the element and before it is drawn at `zoom`.
+/// relative to the element.
 fn opaque_parts(
     clip: Rectangle<f64, Logical>,
     radius: CornerRadius,
     within: Rectangle<i32, Physical>,
     scale: Scale<f64>,
-    zoom: f64,
 ) -> impl Iterator<Item = Rectangle<i32, Physical>> {
     // Inwards, and a pixel more, as the edge itself can be blended.
-    let mut margin = 1;
-    let mut inner = within;
-    if zoom != 1. {
-        // Zooming rounds a part's place and its size each by themselves, and the element's too. So the
-        // part can end a pixel and a half further out than it should, also past the element.
-        margin = (2.5 / zoom).ceil() as i32;
-        inner.size.w = i32::max(inner.size.w - margin, 0);
-        inner.size.h = i32::max(inner.size.h - margin, 0);
-    }
+    let margin = 1;
 
     opaque_within_corners(clip, radius)
         .into_iter()
@@ -598,7 +591,7 @@ fn opaque_parts(
             if end.x <= loc.x || end.y <= loc.y {
                 return None;
             }
-            let mut rect = Rectangle::from_extremities(loc, end).intersection(inner)?;
+            let mut rect = Rectangle::from_extremities(loc, end).intersection(within)?;
             rect.loc -= within.loc;
             Some(rect)
         })
@@ -811,29 +804,17 @@ mod tests {
         }
     }
 
+    /// Cropped and then scaled, a part could end further out than what is drawn.
     #[test]
-    fn zoomed_out_the_opaque_parts_stay_within_what_is_drawn() {
-        for zoom in [0.25, 0.35, 0.5, 0.62, 0.75] {
-            for (x, w) in (0..400).map(|i| (i % 7, 500 + i)) {
-                // Cropped on the right, where the clip goes on.
-                let within = Rectangle::new(Point::new(x, 0), Size::new(w, 300));
-                let clip = Rectangle::new(Point::new(f64::from(x), 0.), Size::new(1200., 300.));
-                let radius = CornerRadius::from(12.);
-                let parts = opaque_parts(clip, radius, within, Scale::from(1.), zoom);
-                let mut any = false;
-                for part in parts {
-                    any = true;
-                    // As a RescaleRenderElement does.
-                    let part = part.to_f64().upscale(zoom).to_i32_round::<i32>();
-                    let drawn = within.to_f64().upscale(zoom).to_i32_round::<i32>();
-                    let end = part.loc + part.size;
-                    assert!(end.x <= drawn.size.w, "{zoom} {within:?} {part:?}");
-                    assert!(end.y < drawn.size.h, "{zoom} {within:?} {part:?}");
-                    assert!(part.loc.y >= 1, "{zoom} {within:?} {part:?}");
-                }
-                assert!(any);
-            }
-        }
+    fn egl_zoomed_out_nothing_is_said_to_be_opaque() {
+        let clip = Rectangle::new(Point::new(0., 0.), Size::new(300., 200.));
+        let mut renderer = crate::tests::effect_buffer::renderer();
+        let mut element = element(clip, 12.);
+        element.program = Shaders::get(&mut renderer).postprocess_and_clip.clone();
+        assert!(element.program.is_some());
+        assert!(!element.opaque_regions(Scale::from(1.)).is_empty());
+        element.zoom = 0.5;
+        assert!(element.opaque_regions(Scale::from(1.)).is_empty());
     }
 
     #[test]

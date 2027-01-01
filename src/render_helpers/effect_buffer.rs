@@ -77,7 +77,8 @@ struct Offscreen {
     states: RenderElementStates,
 }
 
-/// After how many new contents that nobody asked for an offscreen is let go of.
+/// After how many new contents that it wasn't asked for, and the other version was, an offscreen is
+/// let go of.
 const UNUSED_GENERATIONS: u64 = 120;
 
 impl EffectBuffer {
@@ -206,8 +207,11 @@ impl EffectBuffer {
         self.elements.cleared = false;
         self.elements.list.clear();
 
+        // Against each other: when nobody asks for either, they are out of sight and not out of use, like
+        // those of a workspace that isn't on screen.
+        let newest = u64::max(self.sharp.generation, self.half.generation);
         for contents in [&mut self.sharp, &mut self.half] {
-            if self.elements.generation - contents.generation > UNUSED_GENERATIONS
+            if newest - contents.generation > UNUSED_GENERATIONS
                 && contents.offscreen.take().is_some()
             {
                 trace!("dropping an offscreen that nobody asks for");
