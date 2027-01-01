@@ -3373,7 +3373,7 @@ impl<W: LayoutElement> Layout<W> {
         if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
             if move_.output == *output {
                 if self.overview_progress.is_some() {
-                    let zoom = self.overview_zoom();
+                    let zoom = self.overview_zoom_on(output);
                     let tile_pos = move_.tile_render_location(zoom);
                     let pos_within_tile = (pos_within_output - tile_pos).downscale(zoom);
                     // During the overview animation, we cannot do input hits because we cannot
@@ -3431,6 +3431,19 @@ impl<W: LayoutElement> Layout<W> {
         } else {
             mon.workspace_under_narrow(pos_within_output)
         }
+    }
+
+    /// The zoom on `output` right now: every monitor has its own, and one that is isolated none.
+    fn overview_zoom_on(&self, output: &Output) -> f64 {
+        self.monitor_for_output(output)
+            .map_or(1., |mon| mon.overview_zoom())
+    }
+
+    /// The zoom where the window that is being dragged is.
+    fn interactive_move_zoom(&self) -> f64 {
+        (self.interactive_move.as_ref())
+            .and_then(|state| state.moving())
+            .map_or(1., |move_| self.overview_zoom_on(&move_.output))
     }
 
     pub fn overview_zoom(&self) -> f64 {
@@ -3629,7 +3642,7 @@ impl<W: LayoutElement> Layout<W> {
 
         use approx::assert_abs_diff_eq;
 
-        let zoom = self.overview_zoom();
+        let zoom = self.interactive_move_zoom();
 
         if let MonitorSet::Normal { monitors, .. } = &self.monitor_set {
             for mon in monitors {
@@ -4126,7 +4139,7 @@ impl<W: LayoutElement> Layout<W> {
 
         self.update_render_elements_time = self.clock.now();
 
-        let zoom = self.overview_zoom();
+        let zoom = self.interactive_move_zoom();
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if output.is_none_or(|output| move_.output == *output) {
                 let pos_within_output = move_.tile_render_location(zoom);
@@ -5589,15 +5602,13 @@ impl<W: LayoutElement> Layout<W> {
         timestamp: Duration,
         is_touchpad: bool,
     ) -> Option<Option<Output>> {
-        let zoom = self.overview_zoom();
-        let delta_x = delta_x / zoom;
-
         let monitors = match &mut self.monitor_set {
             MonitorSet::Normal { monitors, .. } => monitors,
             MonitorSet::NoOutputs { .. } => return None,
         };
 
         for monitor in monitors {
+            let delta_x = delta_x / monitor.overview_zoom();
             for ws in &mut monitor.workspaces {
                 if let Some(refresh) =
                     ws.view_offset_gesture_update(delta_x, timestamp, is_touchpad)
@@ -5842,7 +5853,7 @@ impl<W: LayoutElement> Layout<W> {
                     return false;
                 }
 
-                let zoom = self.overview_zoom();
+                let zoom = self.overview_zoom_on(&output);
                 let delta = delta.downscale(zoom);
 
                 pointer_delta += delta;
@@ -6074,9 +6085,8 @@ impl<W: LayoutElement> Layout<W> {
                     move_.tile.update_config(view_size, scale, Rc::new(options));
                 }
 
-                move_
-                    .tile
-                    .move_drag_physics(delta.downscale(self.overview_zoom()));
+                let zoom = self.overview_zoom_on(&move_.output);
+                move_.tile.move_drag_physics(delta.downscale(zoom));
                 move_.pointer_pos_within_output = pointer_pos_within_output;
 
                 self.interactive_move = Some(InteractiveMoveState::Moving(move_));
@@ -6867,7 +6877,7 @@ impl<W: LayoutElement> Layout<W> {
     ) {
         let _span = tracy_client::span!("Layout::store_unmap_snapshot");
 
-        let zoom = self.overview_zoom();
+        let zoom = self.interactive_move_zoom();
 
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if move_.tile.window().id() == window {
@@ -6977,7 +6987,7 @@ impl<W: LayoutElement> Layout<W> {
     ) {
         let _span = tracy_client::span!("Layout::start_close_animation_for_window");
 
-        let zoom = self.overview_zoom();
+        let zoom = self.interactive_move_zoom();
 
         if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
             if move_.tile.window().id() == window {
@@ -7051,7 +7061,7 @@ impl<W: LayoutElement> Layout<W> {
         }
 
         let scale = Scale::from(move_.output.current_scale().fractional_scale());
-        let zoom = self.overview_zoom();
+        let zoom = self.interactive_move_zoom();
         let pos_in_backdrop = move_.tile_render_location(zoom);
         let xray_pos = XrayPos::new(pos_in_backdrop, zoom);
 

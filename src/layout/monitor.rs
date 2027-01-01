@@ -2271,9 +2271,9 @@ impl<W: LayoutElement> Monitor<W> {
     /// open, but the zoom TARGET is deliberately kept — the close animation
     /// scales from it, so snapping it to the config default here made the
     /// overview visibly jump at close start, and keeping it means the next
-    /// open resumes at the parked zoom (PR #2 / upstream niri#3194).
+    /// open resumes at the parked zoom (PR #2 / upstream niri#3194). A zoom that is still on
+    /// its way goes on too, for the same reason.
     pub fn reset_overview_zoom(&mut self) {
-        self.overview_zoom_anim = None;
         self.overview_zoom_preset_idx = 0;
     }
 

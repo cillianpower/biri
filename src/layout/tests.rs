@@ -7361,6 +7361,64 @@ fn overview_zoom_follows_the_config() {
     assert_eq!(zoom(&layout), 0.7);
 }
 
+fn in_overview_setup() -> Layout<TestWindow> {
+    check_ops([
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::ToggleOverview,
+        Op::CompleteAnimations,
+    ])
+}
+
+/// Goes half way from one zoom to the next, and returns where that is.
+fn zoom_half_way(layout: &mut Layout<TestWindow>) -> f64 {
+    let config = layout.options.animations.overview_open_close.0;
+    for mon in layout.monitors_mut() {
+        mon.overview_zoom_out(&[0.2], config);
+    }
+    check_ops_on_layout(layout, [Op::AdvanceAnimations { msec_delta: 50 }]);
+    let zoom = layout.active_monitor_ref().unwrap().overview_zoom();
+    assert!(0.25 < zoom && zoom < 0.45, "{zoom}");
+    zoom
+}
+
+#[test]
+fn closing_the_overview_goes_on_from_the_zoom_it_has() {
+    let mut layout = in_overview_setup();
+    let zoom = |layout: &Layout<TestWindow>| layout.active_monitor_ref().unwrap().overview_zoom();
+    let before = zoom_half_way(&mut layout);
+    layout.toggle_overview();
+    approx::assert_abs_diff_eq!(zoom(&layout), before, epsilon = 0.001);
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations]);
+    assert_eq!(zoom(&layout), 1.);
+}
+
+#[test]
+fn a_dragged_window_has_the_size_of_the_zoom_right_now() {
+    let mut layout = in_overview_setup();
+    let output = layout.active_output().unwrap().clone();
+    let place = Point::from((400., 300.));
+    let window = layout.windows().next().unwrap().1.clone();
+    assert!(layout.interactive_move_begin(1, &output, Point::from((0., 0.))));
+    let far = Point::from((1000., 1000.));
+    layout.interactive_move_update(&1, far, output.clone(), place);
+    check_ops_on_layout(&mut layout, [Op::CompleteAnimations]);
+    let zoom = zoom_half_way(&mut layout);
+
+    let hit = |by: Point<f64, Logical>| {
+        layout
+            .interactive_moved_window_under(&output, place + by.upscale(zoom))
+            .is_some()
+    };
+    // Held by its left edge, it reaches its width to the right.
+    let width = f64::from(window.size().w);
+    assert!(hit(Point::from((1., 1.))));
+    assert!(hit(Point::from((width - 2., 1.))), "drawn at {zoom}");
+    assert!(!hit(Point::from((width + 2., 1.))), "drawn at {zoom}");
+}
+
 #[test]
 fn zoom_target_unclamped_without_consolidated_carousel() {
     let mut layout = Layout::<TestWindow>::default();
