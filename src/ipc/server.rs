@@ -863,6 +863,9 @@ impl State {
                 .collect();
 
             events.push(Event::WorkspacesChanged { workspaces });
+        } else {
+            // A hidden one that is gone. Those aren't in the events, so nobody has to know.
+            (state.workspaces).retain(|id, ws| !ws.is_hidden || seen.contains(id));
         }
 
         for event in events {
