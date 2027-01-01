@@ -10,6 +10,7 @@ use niri_config::{
 use niri_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::Color32F;
 use smithay::desktop::{layer_map_for_output, Window};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -2041,13 +2042,23 @@ impl<W: LayoutElement> Workspace<W> {
         self.shadow.render(renderer, Point::from((0., 0.)), push);
     }
 
-    pub fn render_background(&self) -> SolidColorRenderElement {
-        SolidColorRenderElement::from_buffer(
+    /// Nothing for a background that shows all of what is under it: it would be blended over the
+    /// whole output just the same.
+    pub fn render_background(&self) -> Option<SolidColorRenderElement> {
+        if self.background_color().a() == 0. {
+            return None;
+        }
+
+        Some(SolidColorRenderElement::from_buffer(
             &self.background_buffer,
             Point::new(0., 0.),
             1.,
             Kind::Unspecified,
-        )
+        ))
+    }
+
+    pub fn background_color(&self) -> Color32F {
+        self.background_buffer.color()
     }
 
     pub fn fullscreen_window_above_top_layer(&self) -> Option<&W> {

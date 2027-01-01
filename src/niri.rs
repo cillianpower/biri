@@ -5436,7 +5436,7 @@ impl Niri {
                 state.xray.workspaces.clear();
                 let mon = self.layout.monitor_for_output(out).unwrap();
                 for (ws, geo) in mon.workspaces_with_render_geo() {
-                    let bg_color = ws.render_background().color();
+                    let bg_color = ws.background_color();
                     state.xray.workspaces.push((geo, bg_color, ws.id().get()));
                 }
                 state.xray.backdrop_color = state.backdrop_buffer.color();
@@ -6327,8 +6327,8 @@ impl Niri {
                 elem.into()
             ));
 
-            if let Some(ws) = ws {
-                push(ws.render_background().into());
+            if let Some(background) = ws.and_then(|ws| ws.render_background()) {
+                push(background.into());
             }
         } else {
             push_popups_from_layer!(Layer::Top);
@@ -6399,7 +6399,9 @@ impl Niri {
                     push_normal_from_layer!(Layer::Bottom, ns, xray_pos, process!(geo));
                     push_normal_from_layer!(Layer::Background, ns, xray_pos, process!(geo));
 
-                    process!(geo)(ws.render_background());
+                    if let Some(background) = ws.render_background() {
+                        process!(geo)(background);
+                    }
 
                     let id = ws.id().get();
                     self.render_picture_within(
@@ -6749,8 +6751,9 @@ impl Niri {
                         }
                     },
                 );
-                if let Some(w) =
-                    scale_relocate_crop(ws.render_background(), target_output_scale, bake_zoom, geo)
+                if let Some(w) = ws
+                    .render_background()
+                    .and_then(|bg| scale_relocate_crop(bg, target_output_scale, bake_zoom, geo))
                 {
                     elements.push(OutputRenderElements::RelocatedColor(w));
                 }

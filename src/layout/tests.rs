@@ -9497,3 +9497,14 @@ fn dialog_that_is_not_modal_stays_and_does_not_block() {
     check_ops_on_layout(&mut layout, [Op::FocusWindow(1)]);
     assert_eq!(layout.focus().map(|win| *win.id()), Some(1));
 }
+
+#[test]
+fn a_background_that_shows_everything_under_it_is_not_drawn() {
+    for (alpha, drawn) in [(0., false), (0.5, true), (1., true)] {
+        let mut options = Options::default();
+        options.layout.background_color = niri_config::Color::new_unpremul(0., 0., 0., alpha);
+        let layout = check_ops_with_options(options, [Op::AddOutput(1)]);
+        let workspace = layout.active_workspace().unwrap();
+        assert_eq!(workspace.render_background().is_some(), drawn, "{alpha}");
+    }
+}
