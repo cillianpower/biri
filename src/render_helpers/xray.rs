@@ -517,10 +517,18 @@ impl Element for XrayElement {
         let (Some(changed), false) = (changed, self.src.is_empty()) else {
             return DamageSet::from_slice(&[Rectangle::from_size(size)]);
         };
+        // Zoomed out, what is drawn is scaled once more and rounded again, by up to a pixel of the screen.
+        let more = if self.zoom == 1. {
+            0
+        } else {
+            (1. / self.zoom).ceil() as i32
+        };
         changed
             .into_iter()
             .filter_map(|rect| {
-                let part = damage_in_element(rect, self.src, size);
+                let mut part = damage_in_element(rect, self.src, size);
+                part.loc -= Point::from((more, more));
+                part.size += Size::from((2 * more, 2 * more));
                 part.intersection(Rectangle::from_size(size))
             })
             .collect()

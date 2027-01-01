@@ -3,16 +3,23 @@
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::egl::native::EGLSurfacelessDisplay;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
+use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
-use smithay::backend::renderer::{Bind, ExportMem, Frame, ImportMem, Offscreen, Renderer, Texture};
+use smithay::backend::renderer::{
+    Bind, Color32F, ExportMem, Frame, ImportMem, Offscreen, Renderer, Texture,
+};
 use smithay::utils::{Rectangle, Scale, Size, Transform};
 
+use crate::render_helpers::background_effect::RenderParams;
 use crate::render_helpers::blur::{Blur, BlurOptions};
 use crate::render_helpers::effect_buffer::EffectBuffer;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::shaders;
 use crate::render_helpers::texture::{TextureBuffer, TextureRenderElement};
+use crate::render_helpers::xray::{Xray, XrayPos};
+use crate::render_helpers::{RenderCtx, RenderTarget};
 
 const OPTIONS: BlurOptions = BlurOptions {
     passes: 3,
@@ -233,6 +240,84 @@ fn egl_other_options_blur_all_of_it_again() {
         let fresh = read(&mut renderer, &texture);
         let wrong = kept.iter().zip(&fresh).filter(|(a, b)| a.abs_diff(**b) > 1);
         assert_eq!(wrong.count(), 0, "{before:?} to {after:?}");
+    }
+}
+
+/// In the overview, all that changed behind a window is drawn anew, to the last row: there an element's size is rounded
+/// once more, so what changed can end up a pixel further on.
+#[test]
+fn egl_zoomed_out_no_row_is_left_behind() {
+    let mut renderer = renderer();
+    let (w, h) = (200, 200);
+    let mut picture = |w: i32, h: i32, pixel: [u8; 4]| {
+        let pixels = pixel.repeat((w * h) as usize);
+        let size = (w, h).into();
+        let texture = renderer
+            .import_memory(&pixels, Fourcc::Abgr8888, size, false)
+            .unwrap();
+        TextureBuffer::from_texture(&renderer, texture, 1., Transform::Normal, vec![])
+    };
+    let pictures = [picture(w, h, [0, 0, 0, 255]), picture(40, 5, [255; 4])];
+
+    let xray = || {
+        let mut xray = Xray::new();
+        xray.backdrop_color = Color32F::BLACK;
+        for buffer in xray.buffers.iter() {
+            let mut buffer = buffer.borrow_mut();
+            buffer.update_size(Size::from((w, h)), Scale::from(1.));
+            buffer.update_blur_options(OPTIONS);
+        }
+        xray
+    };
+    let elements = |renderer: &mut GlesRenderer, xray: &Xray, height: f64, square_at: f64| {
+        for buffer in xray.buffers.for_target(RenderTarget::Output) {
+            fill_with_square(&mut buffer.borrow_mut(), &pictures, (5., square_at));
+        }
+        let ctx = RenderCtx {
+            renderer,
+            target: RenderTarget::Output,
+            xray: None,
+            shader_time: 0.,
+        };
+        let params = RenderParams {
+            geometry: Rectangle::from_size((100., height).into()),
+            subregion: None,
+            clip: None,
+            scale: 1.,
+        };
+        let pos = XrayPos {
+            pos_in_backdrop: (0., 0.).into(),
+            zoom: 0.5,
+        };
+        let mut out = vec![];
+        let mut push =
+            |elem| out.push(RescaleRenderElement::from_element(elem, (0, 0).into(), 0.5));
+        xray.render(ctx, params, pos, false, 0., 1., 1., 1., None, &mut push);
+        out
+    };
+
+    for height in 176..190 {
+        let mut screen = |squares: &[f64]| {
+            let xray = xray();
+            let mut tracker = OutputDamageTracker::new((w, h), 1., Transform::Normal);
+            let size = (w, h).into();
+            let mut target: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size).unwrap();
+            for (age, square) in squares.iter().enumerate() {
+                let elements = elements(&mut renderer, &xray, f64::from(height), *square);
+                let mut fb = renderer.bind(&mut target).unwrap();
+                tracker
+                    .render_output(&mut renderer, &mut fb, age, &elements, Color32F::BLACK)
+                    .unwrap();
+            }
+            read(&mut renderer, &target)
+        };
+        for square in 76..84 {
+            let kept = screen(&[f64::from(square), 20.]);
+            let fresh = screen(&[20.]);
+            let wrong = kept.iter().zip(&fresh).position(|(a, b)| a != b);
+            let row = wrong.map(|i| i as i32 / 4 / w);
+            assert_eq!(row, None, "height {height}, square at {square}");
+        }
     }
 }
 
