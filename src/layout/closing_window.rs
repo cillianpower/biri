@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -15,6 +16,7 @@ use smithay::utils::{Logical, Point, Rectangle, Scale, Size, Transform};
 use smithay::wayland::compositor::{Blocker, BlockerState};
 
 use crate::animation::Animation;
+use crate::layout::opening_window::window_area;
 use crate::niri_render_elements;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::shader_element::ShaderRenderElement;
@@ -58,6 +60,13 @@ pub struct ClosingWindow {
 
     /// Random seed for the shader.
     random_seed: f32,
+
+    /// The custom shader draws nothing outside of the window's geometry.
+    shader_within_window: bool,
+
+    /// The same element in every frame, or each one would damage what the last one covered too,
+    /// and have all framebuffer effects on the output captured again.
+    shader: RefCell<ShaderRenderElement>,
 }
 
 niri_render_elements! {
@@ -99,6 +108,7 @@ impl ClosingWindow {
         pos: Point<f64, Logical>,
         blocker: TransactionBlocker,
         anim: Animation,
+        shader_within_window: bool,
     ) -> anyhow::Result<Self> {
         let _span = tracy_client::span!("ClosingWindow::new");
 
@@ -152,6 +162,11 @@ impl ClosingWindow {
             buffer_with_blocked_out_bg_offset,
             anim_state: AnimationState::new(blocker, anim),
             random_seed: fastrand::f32(),
+            shader_within_window,
+            shader: RefCell::new(ShaderRenderElement::empty(
+                ProgramType::Close,
+                Kind::Unspecified,
+            )),
         })
     }
 
@@ -227,13 +242,18 @@ impl ClosingWindow {
             .program(ProgramType::Close)
             .is_some()
         {
-            let area_loc = Vec2::new(view_rect.loc.x as f32, view_rect.loc.y as f32);
-            let area_size = Vec2::new(view_rect.size.w as f32, view_rect.size.h as f32);
-
             // Round to physical pixels relative to the view position. This is similar to what
             // happens when rendering normal windows.
             let relative = self.pos - view_rect.loc;
             let pos = view_rect.loc + relative.to_physical_precise_round(scale).to_logical(scale);
+
+            let area = if self.shader_within_window {
+                window_area(pos, self.geo_size, scale).intersection(view_rect)?
+            } else {
+                view_rect
+            };
+            let area_loc = Vec2::new(area.loc.x as f32, area.loc.y as f32);
+            let area_size = Vec2::new(area.size.w as f32, area.size.h as f32);
 
             let geo_loc = Vec2::new(pos.x as f32, pos.y as f32);
             let geo_size = Vec2::new(self.geo_size.w as f32, self.geo_size.h as f32);
@@ -250,9 +270,9 @@ impl ClosingWindow {
             let geo_to_tex =
                 Mat3::from_translation(-tex_loc / tex_size) * Mat3::from_scale(geo_size / tex_size);
 
-            let elem = ShaderRenderElement::new(
-                ProgramType::Close,
-                view_rect.size,
+            let mut shader = self.shader.borrow_mut();
+            shader.update(
+                area.size,
                 None,
                 scale.x as f32,
                 1.,
@@ -265,9 +285,8 @@ impl ClosingWindow {
                     Uniform::new("niri_random_seed", self.random_seed),
                 ]),
                 HashMap::from([(String::from("niri_tex"), buffer.texture().clone())]),
-                Kind::Unspecified,
-            )
-            .with_location(Point::from((0., 0.)));
+            );
+            let elem = shader.clone().with_location(area.loc - view_rect.loc);
             return Some(elem.into());
         }
 

@@ -230,6 +230,8 @@ fn parse_custom_shader_path<S: knuffel::traits::ErrorSpan>(
 pub struct WindowOpenAnim {
     pub anim: Animation,
     pub custom_shader: Option<String>,
+    /// The custom shader draws nothing outside of the window's geometry.
+    pub custom_shader_within_window: bool,
 }
 
 impl Default for WindowOpenAnim {
@@ -243,6 +245,7 @@ impl Default for WindowOpenAnim {
                 }),
             },
             custom_shader: None,
+            custom_shader_within_window: false,
         }
     }
 }
@@ -251,6 +254,8 @@ impl Default for WindowOpenAnim {
 pub struct WindowCloseAnim {
     pub anim: Animation,
     pub custom_shader: Option<String>,
+    /// The custom shader draws nothing outside of the window's geometry.
+    pub custom_shader_within_window: bool,
 }
 
 impl Default for WindowCloseAnim {
@@ -264,6 +269,7 @@ impl Default for WindowCloseAnim {
                 }),
             },
             custom_shader: None,
+            custom_shader_within_window: false,
         }
     }
 }
@@ -501,6 +507,7 @@ where
     ) -> Result<Self, DecodeError<S>> {
         let default = Self::default().anim;
         let mut custom_shader = None;
+        let mut custom_shader_within_window = false;
         let anim = Animation::decode_node(node, ctx, default, |child, ctx| {
             if &**child.node_name == "custom-shader" {
                 custom_shader = if child.properties.contains_key("path") {
@@ -508,6 +515,10 @@ where
                 } else {
                     Some(parse_arg_node("custom-shader", child, ctx)?)
                 };
+                Ok(true)
+            } else if &**child.node_name == "custom-shader-within-window" {
+                custom_shader_within_window =
+                    parse_arg_node("custom-shader-within-window", child, ctx)?;
                 Ok(true)
             } else {
                 Ok(false)
@@ -517,6 +528,7 @@ where
         Ok(Self {
             anim,
             custom_shader,
+            custom_shader_within_window,
         })
     }
 }
@@ -531,6 +543,7 @@ where
     ) -> Result<Self, DecodeError<S>> {
         let default = Self::default().anim;
         let mut custom_shader = None;
+        let mut custom_shader_within_window = false;
         let anim = Animation::decode_node(node, ctx, default, |child, ctx| {
             if &**child.node_name == "custom-shader" {
                 custom_shader = if child.properties.contains_key("path") {
@@ -538,6 +551,10 @@ where
                 } else {
                     Some(parse_arg_node("custom-shader", child, ctx)?)
                 };
+                Ok(true)
+            } else if &**child.node_name == "custom-shader-within-window" {
+                custom_shader_within_window =
+                    parse_arg_node("custom-shader-within-window", child, ctx)?;
                 Ok(true)
             } else {
                 Ok(false)
@@ -547,6 +564,7 @@ where
         Ok(Self {
             anim,
             custom_shader,
+            custom_shader_within_window,
         })
     }
 }

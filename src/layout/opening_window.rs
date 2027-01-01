@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -22,6 +23,11 @@ pub struct OpenAnimation {
     anim: Animation,
     random_seed: f32,
     buffer: OffscreenBuffer,
+    /// The custom shader draws nothing outside of the window's geometry.
+    shader_within_window: bool,
+    /// The same element in every frame, or each one would damage what the last one covered too,
+    /// and have all framebuffer effects on the output captured again.
+    shader: RefCell<ShaderRenderElement>,
 }
 
 niri_render_elements! {
@@ -31,12 +37,27 @@ niri_render_elements! {
     }
 }
 
+/// The window's geometry out to whole pixels, for a shader that draws nothing outside of it.
+pub fn window_area(
+    location: Point<f64, Logical>,
+    geo_size: Size<f64, Logical>,
+    scale: Scale<f64>,
+) -> Rectangle<f64, Logical> {
+    let size = geo_size.to_physical_precise_ceil(scale).to_logical(scale);
+    Rectangle::new(location, size)
+}
+
 impl OpenAnimation {
-    pub fn new(anim: Animation) -> Self {
+    pub fn new(anim: Animation, shader_within_window: bool) -> Self {
         Self {
             anim,
             random_seed: fastrand::f32(),
             buffer: OffscreenBuffer::default(),
+            shader_within_window,
+            shader: RefCell::new(ShaderRenderElement::empty(
+                ProgramType::Open,
+                Kind::Unspecified,
+            )),
         }
     }
 
@@ -70,16 +91,21 @@ impl OpenAnimation {
             let texture = elem.texture();
             let texture_size = elem.logical_size();
 
-            let mut area = Rectangle::new(location + offset, texture_size);
+            let area = if self.shader_within_window {
+                window_area(location, geo_size, scale)
+            } else {
+                let mut area = Rectangle::new(location + offset, texture_size);
 
-            // Expand the area a bit to allow for more varied effects.
-            let mut target_size = area.size.upscale(1.5);
-            target_size.w = f64::max(area.size.w + 1000., target_size.w);
-            target_size.h = f64::max(area.size.h + 1000., target_size.h);
-            let diff = (target_size.to_point() - area.size.to_point()).downscale(2.);
-            let diff = diff.to_physical_precise_round(scale).to_logical(scale);
-            area.loc -= diff;
-            area.size += diff.upscale(2.).to_size();
+                // Expand the area a bit to allow for more varied effects.
+                let mut target_size = area.size.upscale(1.5);
+                target_size.w = f64::max(area.size.w + 1000., target_size.w);
+                target_size.h = f64::max(area.size.h + 1000., target_size.h);
+                let diff = (target_size.to_point() - area.size.to_point()).downscale(2.);
+                let diff = diff.to_physical_precise_round(scale).to_logical(scale);
+                area.loc -= diff;
+                area.size += diff.upscale(2.).to_size();
+                area
+            };
 
             let area_loc = Vec2::new(area.loc.x as f32, area.loc.y as f32);
             let area_size = Vec2::new(area.size.w as f32, area.size.h as f32);
@@ -97,8 +123,8 @@ impl OpenAnimation {
             let geo_to_tex =
                 Mat3::from_translation(-tex_loc / tex_size) * Mat3::from_scale(geo_size / tex_size);
 
-            let elem = ShaderRenderElement::new(
-                ProgramType::Open,
+            let mut shader = self.shader.borrow_mut();
+            shader.update(
                 area.size,
                 None,
                 scale.x as f32,
@@ -112,9 +138,10 @@ impl OpenAnimation {
                     Uniform::new("niri_random_seed", self.random_seed),
                 ]),
                 HashMap::from([(String::from("niri_tex"), texture.clone())]),
-                Kind::Unspecified,
-            )
-            .with_location(area.loc);
+            );
+            let elem = shader.clone().with_location(area.loc);
+            // The buffer makes a new texture when somebody still has the old one.
+            shader.clear_textures();
 
             // We're drawing the shader, not the offscreen itself.
             data.id = elem.id().clone();

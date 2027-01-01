@@ -231,6 +231,13 @@ animations {
 }
 ```
 
+By default the shader is drawn over an area a good deal bigger than the window, so that it can draw outside of it.
+If yours never does, as the one above, say so with `custom-shader-within-window true`.
+Then it is drawn over the window alone, which is much less work at high resolutions.
+What it would draw outside of the window's geometry is cut off.
+
+`window-close` takes this flag too. A closing window's shader is drawn over the whole output without it.
+
 #### `window-close`
 
 <sup>Since: 0.1.5</sup>

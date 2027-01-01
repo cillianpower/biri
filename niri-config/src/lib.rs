@@ -778,6 +778,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_custom_shader_within_window() {
+        let config = do_parse(
+            r#"animations {
+                window-open { custom-shader "a"; custom-shader-within-window true; }
+                window-close { custom-shader "b"; }
+            }"#,
+        );
+        assert!(config.animations.window_open.custom_shader_within_window);
+        assert!(!config.animations.window_close.custom_shader_within_window);
+    }
+
+    #[test]
     fn parse_overview_edge_blur() {
         assert_eq!(do_parse("overview { zoom 0.4; }").overview.edge_blur, 0.);
         assert_eq!(do_parse("overview { edge-blur 48; }").overview.edge_blur, 48.);
@@ -2254,6 +2266,7 @@ mod tests {
                         ),
                     },
                     custom_shader: None,
+                    custom_shader_within_window: false,
                 },
                 window_close: WindowCloseAnim {
                     anim: Animation {
@@ -2271,6 +2284,7 @@ mod tests {
                         ),
                     },
                     custom_shader: None,
+                    custom_shader_within_window: false,
                 },
                 horizontal_view_movement: HorizontalViewMovementAnim(
                     Animation {
