@@ -216,6 +216,10 @@ impl MappedLayer {
 
         let scale = Scale::from(self.scale);
         let alpha = self.rules.opacity.unwrap_or(1.).clamp(0., 1.) * opacity;
+        // One that is there for its clicks alone. Blended, it would cost as much as one with a picture.
+        if alpha == 0. {
+            return;
+        }
 
         let bob_offset = self.bob_offset();
         let location = location + bob_offset;

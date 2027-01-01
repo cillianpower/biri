@@ -9,6 +9,8 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
 };
 
 use super::*;
+use crate::render_helpers::xray::XrayPos;
+use crate::render_helpers::{RenderCtx, RenderTarget};
 use crate::tests::client::{LayerConfigureProps, LayerMargin};
 use crate::tests::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
 
@@ -622,4 +624,49 @@ layer-rule {
     assert_eq!(now(&mut f), (vec![(own, 1.)], [1., 0.]));
     f.niri().layout.switch_workspace(0, false);
     assert_eq!(now(&mut f), (vec![], [0., 1.]));
+}
+
+/// Nothing is drawn of a surface that a rule makes invisible: one is there for the clicks it takes.
+#[test]
+fn egl_an_invisible_surface_is_not_drawn() {
+    let config = r#"
+        layer-rule {
+            match namespace="^clicks$"
+            opacity 0.0
+        }
+    "#;
+    let mut f = Fixture::with_config(Config::parse_mem(config).unwrap());
+    f.add_output(1, (1920, 1080));
+    let id = f.add_client();
+    for namespace in ["clicks", "picture"] {
+        let layer = f
+            .client(id)
+            .create_layer(None, Layer::Background, namespace);
+        let surface = layer.surface.clone();
+        layer.set_configure_props(LayerConfigureProps {
+            anchor: Some(Anchor::Left | Anchor::Right | Anchor::Top | Anchor::Bottom),
+            ..Default::default()
+        });
+        layer.commit();
+        f.roundtrip(id);
+        let layer = f.client(id).layer(&surface);
+        layer.attach_new_buffer();
+        layer.set_size(1920, 1080);
+        layer.ack_last_and_commit();
+        f.double_roundtrip(id);
+    }
+
+    let mut renderer = crate::tests::effect_buffer::renderer();
+    for (layer, mapped) in &f.niri().mapped_layer_surfaces {
+        let ctx = RenderCtx {
+            renderer: &mut renderer,
+            target: RenderTarget::Output,
+            xray: None,
+            shader_time: 0.,
+        };
+        let mut drawn = 0;
+        let loc = (0., 0.).into();
+        mapped.render_normal(ctx, None, loc, XrayPos::default(), 1., &mut |_| drawn += 1);
+        assert_eq!(drawn > 0, layer.namespace() == "picture", "{drawn}");
+    }
 }
